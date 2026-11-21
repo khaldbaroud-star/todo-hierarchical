@@ -367,3 +367,14 @@ export function classifyForStats(task) {
   }
   return null;
 }
+/**
+ * Resets all tasks: soft-deletes every task (deleted = true, fresh updated_at)
+ * so the deletion propagates to other devices on the next sync.
+ * Lists are NOT touched. Returns the number of tasks deleted.
+ */
+export async function resetAllTasks() {
+  const now = nowISO();
+  return db.tasks
+    .filter((t) => !t.deleted)
+    .modify({ deleted: true, updated_at: now });
+}

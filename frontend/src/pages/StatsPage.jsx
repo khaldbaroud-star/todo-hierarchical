@@ -52,6 +52,7 @@ function handleReset() {
   }
 
   const relevantTasks = allTasks.filter((t) => {
+    if (t.deleted) return false;
     if (t.status === 'pending') return false;
     if (!effectiveStart) return true;
     const ref = referenceDate(t);

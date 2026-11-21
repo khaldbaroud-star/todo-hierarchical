@@ -10,6 +10,7 @@ import {
 import { getDeviceId, setDeviceId } from '../db/deviceId';
 import { exportData, importData } from '../utils/exportImport';
 import { syncNow } from '../sync/syncEngine';
+import { resetAllTasks } from '../logic/taskLogic';
 
 const LAST_SYNC_KEY = 'todo_app_last_sync';
 
@@ -126,6 +127,26 @@ export default function SettingsPage() {
     setDeviceId(trimmed);
     setEditingId(false);
     setMessage('تم تحديث UUID الجهاز بنجاح.');
+  }
+    async function handleResetAllTasks() {
+    if (!window.confirm('Delete ALL tasks? This cannot be undone from the app.')) return;
+    if (!window.confirm('Are you absolutely sure? Every task and project will be removed.')) return;
+
+    try {
+      const count = await resetAllTasks();
+      setMessage(`${count} tasks were deleted.`);
+      try {
+        await syncNow();
+        const now = new Date().toISOString();
+        localStorage.setItem(LAST_SYNC_KEY, now);
+        setLastSync(now);
+        setMessage(`${count} tasks were deleted and the change was synced.`);
+      } catch {
+        setMessage(`${count} tasks were deleted locally. Press "مزامنة الآن" when you are online to apply it on your other devices.`);
+      }
+    } catch (err) {
+      setMessage('Reset failed: ' + err.message);
+    }
   }
 
   async function handleImportFile(e) {
@@ -253,6 +274,24 @@ export default function SettingsPage() {
             <Button onClick={() => setEditingId(true)}>تعديل</Button>
           </div>
         )}
+      </SectionCard>
+            <SectionCard
+        title="Reset all tasks"
+        subtitle="Deletes every task and project on all your synced devices. Lists are kept."
+      >
+        <button
+          onClick={handleResetAllTasks}
+          style={{
+            padding: '8px 16px',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--color-brick)',
+            background: 'var(--color-brick-soft)',
+            color: 'var(--color-brick)',
+            fontSize: 14,
+          }}
+        >
+          Reset all tasks
+        </button>
       </SectionCard>
 
       {message && (
