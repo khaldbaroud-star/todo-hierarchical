@@ -11,7 +11,7 @@
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
 function jsonResponse(data, status = 200) {
@@ -118,7 +118,7 @@ async function getGooglePublicKeys() {
   if (cachedGoogleKeys && Date.now() < cachedGoogleKeysExpiry) {
     return cachedGoogleKeys;
   }
-  const res = await fetch('https://www.googleapis.com/oauth2/v3/certs');
+  const res = await authFetch('https://www.googleapis.com/oauth2/v3/certs');
   if (!res.ok) throw new Error('تعذّر جلب مفاتيح Google العامة');
   const data = await res.json();
   cachedGoogleKeys = data.keys;
@@ -168,11 +168,18 @@ async function verifyGoogleIdToken(idToken, expectedClientId) {
 async function resolveDeviceId(request, env, fallbackDeviceId) {
   const authHeader = request.headers.get('Authorization');
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7);
-    const payload = await verifySessionToken(token, env.AUTH_SECRET);
-    if (payload && payload.account_id) {
-      return payload.account_id;
+    let payload = null;
+    try {
+      payload = await verifySessionToken(authHeader.slice(7), env.AUTH_SECRET);
+    } catch {
+      payload = null; // توكن مشوّه
     }
+    if (!payload || !payload.account_id) {
+      const err = new Error('جلسة غير صالحة أو منتهية، سجّل الدخول من جديد');
+      err.status = 401;
+      throw err;
+    }
+    return payload.account_id;
   }
   return fallbackDeviceId;
 }
@@ -191,7 +198,7 @@ function rowToList(row) {
 
 
 export default {
-  async fetch(request, env) {
+  async authFetch(request, env) {
     const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
@@ -236,7 +243,60 @@ export default {
         });
       }
 
+
+
+
+
+
+
+
+            // ---------- POST /api/account/migrate (ربط بيانات الجهاز بحساب Google) ----------
+      if (url.pathname === '/api/account/migrate' && request.method === 'POST') {
+        const authHeader = request.headers.get('Authorization') || '';
+        if (!authHeader.startsWith('Bearer ')) {
+          return jsonResponse({ error: 'تسجيل الدخول مطلوب' }, 401);
+        }
+
+        let session = null;
+        try {
+          session = await verifySessionToken(authHeader.slice(7), env.AUTH_SECRET);
+        } catch {
+          session = null; // توكن مشوّه
+        }
+        if (!session || !session.account_id) {
+          return jsonResponse({ error: 'جلسة غير صالحة أو منتهية، سجّل الدخول من جديد' }, 401);
+        }
+
+        const body = await request.json();
+        const sourceDeviceId = body.device_id;
+        const accountId = session.account_id; // من التوكن الموثَّق فقط، وليس من العميل
+
+        if (!sourceDeviceId || typeof sourceDeviceId !== 'string') {
+          return jsonResponse({ error: 'device_id مطلوب' }, 400);
+        }
+        // منع سرقة بيانات حساب آخر عبر تمرير acct:... كمصدر
+        if (sourceDeviceId.startsWith('acct:')) {
+          return jsonResponse({ error: 'device_id غير صالح' }, 400);
+        }
+
+        // batch في D1 ذرّي: إما ينجح الاثنان أو لا يتغيّر شيء
+        const results = await env.DB.batch([
+          env.DB.prepare('UPDATE tasks SET device_id = ? WHERE device_id = ?').bind(accountId, sourceDeviceId),
+          env.DB.prepare('UPDATE lists SET device_id = ? WHERE device_id = ?').bind(accountId, sourceDeviceId),
+        ]);
+
+        return jsonResponse({
+          migrated_tasks: results[0].meta.changes,
+          migrated_lists: results[1].meta.changes,
+        });
+      }
       // ---------- GET /api/tasks?device_id=xxx (سحب) ----------
+
+
+
+
+
+      
       if (url.pathname === '/api/tasks' && request.method === 'GET') {
         const deviceIdParam = url.searchParams.get('device_id');
         const deviceId = await resolveDeviceId(request, env, deviceIdParam);
@@ -288,7 +348,8 @@ export default {
                is_in_daily_list = excluded.is_in_daily_list,
                deleted = excluded.deleted,
                completed_at = excluded.completed_at,
-               updated_at = excluded.updated_at`
+               updated_at = excluded.updated_at
+             WHERE tasks.device_id = excluded.device_id`
           )
             .bind(
               t.id,
@@ -359,7 +420,8 @@ export default {
                parent_list_id = excluded.parent_list_id,
                list_order = excluded.list_order,
                deleted = excluded.deleted,
-               updated_at = excluded.updated_at`
+               updated_at = excluded.updated_at
+             WHERE lists.device_id = excluded.device_id`
           )
             .bind(
               l.id,
@@ -381,7 +443,7 @@ export default {
 
       return jsonResponse({ error: 'المسار غير موجود' }, 404);
     } catch (err) {
-      return jsonResponse({ error: err.message }, 500);
+      return jsonResponse({ error: err.message }, err.status || 500);
     }
   },
 };

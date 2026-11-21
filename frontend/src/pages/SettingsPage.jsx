@@ -1,4 +1,12 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  getAuthStatus,
+  getSessionEmail,
+  signInWithGoogle,
+  signOut,
+  migrateDeviceData,
+  renderGoogleButton,
+} from '../auth/authClient';
 import { getDeviceId, setDeviceId } from '../db/deviceId';
 import { exportData, importData } from '../utils/exportImport';
 import { syncNow } from '../sync/syncEngine';
@@ -50,6 +58,46 @@ export default function SettingsPage() {
   const [syncing, setSyncing] = useState(false);
   const [lastSync, setLastSync] = useState(localStorage.getItem(LAST_SYNC_KEY));
   const fileInputRef = useRef(null);
+
+
+    const [authStatus, setAuthStatus] = useState(getAuthStatus());
+  const [authEmail, setAuthEmail] = useState(getSessionEmail());
+  const gBtnRef = useRef(null);
+
+  async function handleGoogleCredential(resp) {
+    setMessage('');
+    try {
+      const session = await signInWithGoogle(resp.credential);
+      setAuthStatus('active');
+      setAuthEmail(session.email);
+
+      // الترتيب مهم: الربط أولاً ثم المزامنة، حتى لا تبقى بيانات الجهاز القديمة
+      // على الخادم تحت UUID منفصل عن الحساب
+      const migrated = await migrateDeviceData();
+      await syncNow();
+
+      const now = new Date().toISOString();
+      localStorage.setItem(LAST_SYNC_KEY, now);
+      setLastSync(now);
+      setMessage(
+        `تم تسجيل الدخول وربط بياناتك بحسابك — رُبطت ${migrated.migrated_tasks} مهمة و${migrated.migrated_lists} قائمة، وتمت المزامنة.`
+      );
+    } catch (err) {
+      setMessage('فشل تسجيل الدخول أو الربط: ' + err.message);
+    }
+  }
+
+  function handleSignOut() {
+    signOut();
+    setAuthStatus('none');
+    setAuthEmail(null);
+    setMessage('تم تسجيل الخروج. ستعود المزامنة لاستخدام UUID الجهاز.');
+  }
+
+  useEffect(() => {
+    if (authStatus === 'active') return;
+    renderGoogleButton(gBtnRef.current, handleGoogleCredential).catch((err) => setMessage(err.message));
+  }, [authStatus]);
 
   async function handleSyncNow() {
     setSyncing(true);
@@ -106,6 +154,35 @@ export default function SettingsPage() {
     <p style={{ color: 'var(--color-ink-soft)', marginTop: 4, marginBottom: 28 }}>
       النسخ الاحتياطي وهوية هذا الجهاز
     </p>
+
+      <SectionCard
+        title="حساب Google"
+        subtitle="اختياري — يوحّد بياناتك بين أجهزتك دون نسخ UUID يدوياً"
+      >
+        {authStatus === 'active' ? (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 14 }}>
+              مسجَّل الدخول: <strong>{authEmail}</strong>
+            </span>
+            <Button onClick={handleSignOut}>تسجيل الخروج</Button>
+          </div>
+        ) : (
+          <>
+            {authStatus === 'expired' && (
+              <p style={{ fontSize: 13, color: 'var(--color-brick)', marginTop: 0 }}>
+                انتهت جلسة تسجيل الدخول. سجّل الدخول من جديد، أو اضغط «العمل بدون حساب».
+              </p>
+            )}
+            <div ref={gBtnRef} />
+            {authStatus === 'expired' && (
+              <div style={{ marginTop: 10 }}>
+                <Button onClick={handleSignOut}>العمل بدون حساب</Button>
+              </div>
+            )}
+          </>
+        )}
+      </SectionCard>
+
 
       <SectionCard title="النسخ الاحتياطي">
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
