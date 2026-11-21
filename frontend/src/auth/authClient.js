@@ -46,7 +46,7 @@ export function signOut() {
 }
 
 export async function signInWithGoogle(credential) {
-  const res = await authFetch(`${API_BASE}/api/auth/google`, {
+  const res = await fetch(`${API_BASE}/api/auth/google`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ credential }),
@@ -65,11 +65,11 @@ export async function signInWithGoogle(credential) {
 }
 
 /**
- * بديل authFetch: يضيف Authorization عند وجود جلسة سارية.
+ * بديل fetch: يضيف Authorization عند وجود جلسة سارية.
  * إذا كانت الجلسة منتهية يرمي خطأً بدل الرجوع بصمت إلى device_id،
  * حتى لا تنقسم بياناتك بين مساحتين مختلفتين على الخادم.
  */
-export async function authauthFetch(url, options = {}) {
+export async function authFetch(url, options = {}) {
   const status = getAuthStatus();
   if (status === 'expired') {
     throw new Error('انتهت جلسة تسجيل الدخول، سجّل الدخول من جديد من الإعدادات');
@@ -78,7 +78,7 @@ export async function authauthFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   if (status === 'active') headers.set('Authorization', `Bearer ${readSession().session_token}`);
 
-  const res = await authFetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers });
 
   if (res.status === 401 && status === 'active') {
     markSessionExpired();
@@ -89,7 +89,7 @@ export async function authauthFetch(url, options = {}) {
 
 /** يربط بيانات هذا الجهاز (UUID القديم) بحساب Google الحالي. آمن للتكرار. */
 export async function migrateDeviceData() {
-  const res = await authauthFetch(`${API_BASE}/api/account/migrate`, {
+  const res = await authFetch(`${API_BASE}/api/account/migrate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ device_id: getDeviceId() }),
