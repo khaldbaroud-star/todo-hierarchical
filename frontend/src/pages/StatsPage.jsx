@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { classifyForStats } from '../logic/taskLogic';
-
+const STATS_RESET_KEY = 'todo_app_stats_reset_at';
 function getRangeStartDate(range) {
   const now = new Date();
   if (range === 'today') {
@@ -29,8 +29,22 @@ const RANGES = [
 
 export default function StatsPage() {
   const [range, setRange] = useState('week');
+  const [resetAt, setResetAt] = useState(() => localStorage.getItem(STATS_RESET_KEY));
   const allTasks = useLiveQuery(() => db.tasks.toArray(), []) || [];
   const rangeStart = getRangeStartDate(range);
+const resetDate = resetAt ? new Date(resetAt) : null;
+// Use whichever is later: the selected range start or the reset moment
+const effectiveStart =
+  rangeStart && resetDate ? (rangeStart > resetDate ? rangeStart : resetDate) : rangeStart || resetDate;
+
+function handleReset() {
+  if (!window.confirm('Reset statistics? Your tasks are not deleted; counting just starts fresh from now.')) {
+    return;
+  }
+  const now = new Date().toISOString();
+  localStorage.setItem(STATS_RESET_KEY, now);
+  setResetAt(now);
+}
 
   function referenceDate(task) {
     const raw = task.completed_at || task.updated_at;
@@ -39,9 +53,9 @@ export default function StatsPage() {
 
   const relevantTasks = allTasks.filter((t) => {
     if (t.status === 'pending') return false;
-    if (!rangeStart) return true;
+    if (!effectiveStart) return true;
     const ref = referenceDate(t);
-    return ref && ref >= rangeStart;
+    return ref && ref > effectiveStart;
   });
 
   const counts = { completed: 0, missed_then_completed: 0, abandoned: 0 };
@@ -114,6 +128,27 @@ export default function StatsPage() {
       <p style={{ marginTop: 24, color: 'var(--color-ink-soft)', fontSize: 13 }}>
         الإجمالي في هذه الفترة: {total} مهمة منتهية (لا تشمل المهام المعلّقة حالياً)
       </p>
+
+      <div style={{ marginTop: 20, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <button
+          onClick={handleReset}
+          style={{
+            padding: '8px 16px',
+            borderRadius: 'var(--radius-md)',
+            border: '1px solid var(--color-brick)',
+            background: 'var(--color-brick-soft)',
+            color: 'var(--color-brick)',
+            fontSize: 13,
+          }}
+        >
+          Reset statistics
+        </button>
+        {resetAt && (
+          <span style={{ fontSize: 12, color: 'var(--color-ink-soft)' }}>
+            Counting since: {new Date(resetAt).toLocaleString('ar')}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
