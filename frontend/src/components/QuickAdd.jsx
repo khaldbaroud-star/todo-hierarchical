@@ -11,11 +11,24 @@ export default function QuickAdd({
 }) {
   const [text, setText] = useState('');
   const [type, setType] = useState('single');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
-  function handleKeyDown(e) {
-    if (e.key === 'Enter' && text.trim()) {
-      onAdd({ title: text.trim(), type });
+  async function handleKeyDown(e) {
+    if (e.key !== 'Enter' || !text.trim() || saving) return;
+
+    e.preventDefault();
+    setSaving(true);
+    setError('');
+
+    try {
+      await onAdd({ title: text.trim(), type });
       setText('');
+    } catch (err) {
+      // لا نمسح النص إذا فشل الحفظ، ليتمكن المستخدم من المحاولة مجدداً.
+      setError(err?.message || 'تعذّرت إضافة العنصر. حاول مرة أخرى.');
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -49,6 +62,7 @@ export default function QuickAdd({
         onChange={(e) => setText(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={placeholder}
+        disabled={saving}
         style={{
           flex: '1 1 140px',
           minWidth: 0,
@@ -119,6 +133,19 @@ export default function QuickAdd({
             مشروع
           </button>
         </div>
+      )}
+      {error && (
+        <span
+          role="alert"
+          style={{
+            flexBasis: '100%',
+            color: 'var(--color-brick)',
+            fontSize: 12,
+            paddingInlineStart: 28,
+          }}
+        >
+          {error}
+        </span>
       )}
     </div>
   );

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>اختبار تسجيل الدخول</title>
+  <style>
+    body { font-family: sans-serif; max-width: 640px; margin: 30px auto; padding: 0 16px; }
+    button { padding: 8px 14px; margin: 6px 6px 6px 0; }
+    textarea { width: 100%; height: 110px; direction: ltr; }
+    pre { background: #eee; padding: 10px; direction: ltr; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>اختبار تسجيل الدخول والترحيل</h2>
+
+  <h3>1) سجّل الدخول</h3>
+  <div id="g-btn"></div>
+  <p id="who"></p>
+
+  <h3>2) session_token</h3>
+  <textarea id="token" readonly placeholder="سيظهر هنا بعد تسجيل الدخول"></textarea>
+
+  <h3>3) اختبر مسار الترحيل</h3>
+  <button id="t-ok">اختبار بالتوكن (جهاز وهمي - آمن)</button>
+  <button id="t-no">اختبار بدون توكن (يجب أن يفشل 401)</button>
+  <pre id="out"></pre>
+
+  <script>
+    const CLIENT_ID = '2066874989-tos3acd82rmura5hcr20cf8lt5qo5nb3.apps.googleusercontent.com';
+    const API = 'https://todo-worker.khaldbaroud.workers.dev';
+    let sessionToken = '';
+
+    function show(text) { document.getElementById('out').textContent = text; }
+
+    async function handleCredential(resp) {
+      try {
+        const res = await fetch(API + '/api/auth/google', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential: resp.credential }),
+        });
+        const data = await res.json();
+        if (!res.ok) { show('فشل: ' + JSON.stringify(data)); return; }
+        sessionToken = data.session_token;
+        document.getElementById('token').value = sessionToken;
+        document.getElementById('who').textContent = 'تم الدخول: ' + data.email;
+      } catch (e) {
+        show('خطأ: ' + e.message);
+      }
+    }
+
+    async function callMigrate(withToken) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (withToken) {
+        if (!sessionToken) { show('سجّل الدخول أولاً'); return; }
+        headers['Authorization'] = 'Bearer ' + sessionToken;
+      }
+      try {
+        const res = await fetch(API + '/api/account/migrate', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ device_id: 'fake-device-for-testing' }),
+        });
+        show('الحالة: ' + res.status + '\n' + (await res.text()));
+      } catch (e) {
+        show('خطأ: ' + e.message);
+      }
+    }
+
+    document.getElementById('t-ok').onclick = () => callMigrate(true);
+    document.getElementById('t-no').onclick = () => callMigrate(false);
+
+    window.addEventListener('load', () => {
+      google.accounts.id.initialize({ client_id: CLIENT_ID, callback: handleCredential });
+      google.accounts.id.renderButton(document.getElementById('g-btn'), { theme: 'outline', size: 'large' });
+    });
+  </script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</body>
+</html>

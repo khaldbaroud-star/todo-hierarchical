@@ -190,7 +190,9 @@ export async function createTask({
   if (!title || !dueDate) {
     throw new Error('العنوان وتاريخ الاستحقاق مطلوبان');
   }
-  if (!parentId && !listId) {
+  // المهام اليومية المستقلة لا تحتاج إلى الانتماء لقائمة.
+  // أما المهام الجذرية العادية فما زالت تحتاج إلى listId.
+  if (!parentId && !listId && !addToDaily) {
     throw new Error('المهام الجذرية يجب أن تنتمي لقائمة (listId مطلوب)');
   }
 
@@ -202,7 +204,7 @@ export async function createTask({
     title,
     type,
     parent_id: parentId,
-    list_id: parentId ? null : listId,
+    list_id: parentId ? null : (listId || null),
     due_date: dueDate,
     original_due_date: dueDate,
     status: 'pending',
@@ -317,10 +319,9 @@ export async function getDailyList(dateStr = todayStr()) {
 // ============================================================
 
 /**
- * تُشغَّل مرة واحدة عند فتح التطبيق (أو عبر مؤقّت يومي).
- * أي مهمة pending وتاريخ استحقاقها الحالي أقدم من اليوم تُرحَّل تلقائياً
- * إلى تاريخ اليوم. original_due_date لا يتغيّر أبداً - فهو المرجع الثابت
- * لحساب "هل ضاعت هذه المهمة أصلاً؟" بغض النظر عن الترحيل.
+ * للتوافق مع أي استدعاءات قديمة: لا نرحّل المهام المتأخرة.
+ * تبقى due_date كما هي حتى تظهر في قسم "المهام الضائعة".
+ * ترجع الدالة عدد المهام اليومية المتأخرة غير المنجزة فقط.
  */
 export async function rolloverMissedTasks() {
   const today = todayStr();
@@ -328,17 +329,10 @@ export async function rolloverMissedTasks() {
   const missed = await db.tasks
     .where('status')
     .equals('pending')
-    .filter((t) => t.due_date < today)
+    .filter((t) => !t.deleted && t.is_in_daily_list && t.due_date < today)
     .toArray();
 
-  for (const t of missed) {
-    await db.tasks.update(t.id, {
-      due_date: today,
-      updated_at: nowISO(),
-    });
-  }
-
-  return missed.length; // عدد المهام التي رُحّلت (للعرض الاختياري للمستخدم)
+  return missed.length;
 }
 
 /**

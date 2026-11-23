@@ -110,6 +110,10 @@ export default function TaskTree({
   const progress = useProgress(task.id, allTasks);
   const missed = task.status !== 'abandoned' && isMissed(task);
   const isProjectHeading = depth === 0 && task.type === 'composite';
+  // المهمة اليومية المستقلة ليس لها قائمة ولا والد؛ لا نعرض لها زر فك الربط
+  // لأن فك الربط سيُخرجها من صفحة اليوم دون أن تنتمي إلى قائمة أخرى.
+  const isStandaloneDaily =
+    !task.parent_id && !task.list_id && task.is_in_daily_list;
 
   async function handleAddChild({ title, type }) {
     await createTask({ title, type, parentId: task.id, dueDate: todayStr() });
@@ -273,20 +277,22 @@ export default function TaskTree({
             </IconButton>
           )}
 
-          <IconButton
-            onClick={() =>
-              task.is_in_daily_list
-                ? unlinkFromDailyList(task.id)
-                : linkToDailyList(task.id, todayStr())
-            }
-            title={
-              task.is_in_daily_list
-                ? 'فك الربط باليوميات'
-                : 'ربط باليوميات'
-            }
-          >
-            {task.is_in_daily_list ? '☀' : '☆'}
-          </IconButton>
+          {!isStandaloneDaily && (
+            <IconButton
+              onClick={() =>
+                task.is_in_daily_list
+                  ? unlinkFromDailyList(task.id)
+                  : linkToDailyList(task.id, todayStr())
+              }
+              title={
+                task.is_in_daily_list
+                  ? 'فك الربط باليوميات'
+                  : 'ربط باليوميات'
+              }
+            >
+              {task.is_in_daily_list ? '☀' : '☆'}
+            </IconButton>
+          )}
 
           <IconButton
             onClick={() => abandonTask(task.id)}
