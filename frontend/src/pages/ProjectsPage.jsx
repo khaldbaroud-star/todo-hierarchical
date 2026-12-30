@@ -1,27 +1,57 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, DEFAULT_LIST_ID } from '../db/db';
 import TaskTree from '../components/TaskTree';
 import QuickAdd from '../components/QuickAdd';
 import ListDrawer from '../components/ListDrawer';
+import PageHeader from '../components/PageHeader';
+import Collapsible from '../components/Collapsible';
+import Icon from '../components/Icon';
 import { createTask } from '../logic/taskLogic';
+import { getChildLists, getListPath } from '../logic/listLogic';
+
+// نتذكّر آخر قائمة فُتحت حتى لا يضطر المستخدم لاختيارها في كل مرة
+const CURRENT_LIST_KEY = 'todo_app_current_list';
 
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
 }
 
+function readStoredListId() {
+  try {
+    return localStorage.getItem(CURRENT_LIST_KEY) || DEFAULT_LIST_ID;
+  } catch {
+    return DEFAULT_LIST_ID;
+  }
+}
+
 export default function ProjectsPage() {
-  const [currentListId, setCurrentListId] = useState(null);
+  const [preferredListId, setPreferredListId] = useState(readStoredListId);
   const [showCompleted, setShowCompleted] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const currentList = useLiveQuery(
-    () => (currentListId ? db.lists.get(currentListId) : null),
-    [currentListId]
-  );
+  // القائمة الفعلية المعروضة: المفضّلة إن كانت موجودة وغير محذوفة، وإلا أول
+  // قائمة جذرية متاحة (مثلاً بعد حذف القائمة التي كانت مفتوحة).
+  // undefined = ما زال يُحمَّل، null = لا توجد أي قائمة بعد.
+  const currentList = useLiveQuery(async () => {
+    if (preferredListId) {
+      const preferred = await db.lists.get(preferredListId);
+      if (preferred && !preferred.deleted) return preferred;
+    }
+    const roots = await getChildLists(null);
+    return roots[0] ?? null;
+  }, [preferredListId]);
 
-  const rawTasks = useLiveQuery(() => db.tasks.toArray(), []) || [];
-  const allTasks = rawTasks.filter((t) => !t.deleted);
+  const currentListId = currentList ? currentList.id : null;
+
+  const listPath =
+    useLiveQuery(() => (currentListId ? getListPath(currentListId) : []), [currentListId, currentList?.name]) ||
+    [];
+  const parentPath = listPath.slice(0, -1).map((l) => l.name);
+
+  const rawTasks = useLiveQuery(() => db.tasks.toArray(), []);
+  const loaded = rawTasks !== undefined && currentList !== undefined;
+  const allTasks = (rawTasks || []).filter((t) => !t.deleted);
 
   // نتحقق أيضاً من (!t.list_id) للتوافق مع أي مهمة جذرية قديمة قد لا تحمل
   // list_id بعد لسبب ما، حتى لا تختفي بصمت عند عرض القائمة الافتراضية.
@@ -34,6 +64,18 @@ export default function ProjectsPage() {
   const rootTasks = rootTasksAll.filter((t) => t.status !== 'completed');
   const completedRootTasks = rootTasksAll.filter((t) => t.status === 'completed');
 
+  const handleNavigate = useCallback((listId) => {
+    setPreferredListId(listId);
+    setShowCompleted(false);
+    try {
+      localStorage.setItem(CURRENT_LIST_KEY, listId);
+    } catch {
+      // لا شيء
+    }
+  }, []);
+
+  const closeDrawer = useCallback(() => setDrawerOpen(false), []);
+
   async function handleAdd({ title, type }) {
     await createTask({
       title,
@@ -45,95 +87,95 @@ export default function ProjectsPage() {
     });
   }
 
-   return (
-  <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 20px 60px' }}>
-    <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 36, margin: 0 }}>
-      المهام الهرمي
-    </h1>
+  return (
+    <main className="page">
+      <PageHeader eyebrow="المهام الهرمي" title="المشاريع" />
 
-    <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 24, margin: '16px 0 0' }}>
-      المشاريع
-    </h2>
-
-    <p style={{ color: 'var(--color-ink-soft)', marginTop: 4, marginBottom: 28 }}>
-      القوائم المتعشعشة
-    </p>
-
-      <button
-        onClick={() => setDrawerOpen(true)}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          width: '100%',
-          padding: '10px 14px',
-          marginBottom: 20,
-          border: '1px solid var(--color-line)',
-          borderRadius: 'var(--radius-md)',
-          background: 'var(--color-surface)',
-          fontSize: 15,
-          color: 'var(--color-ink)',
-        }}
-      >
-        <span style={{ fontSize: 16, flexShrink: 0 }}>☰</span>
-        <span style={{ flex: 1, textAlign: 'right', fontWeight: 600 }}>
-          {currentList ? currentList.name : 'اختر قائمة'}
+      <button type="button" className="list-picker" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog">
+        <span className="list-picker-icon">
+          <Icon name="folder" size={20} />
         </span>
-        <span style={{ color: 'var(--color-ink-soft)', flexShrink: 0 }}>◀</span>
+        <span className="list-picker-text">
+          <span className="list-picker-path">
+            {parentPath.length ? parentPath.join(' › ') : 'القائمة الحالية'}
+          </span>
+          <span className="list-picker-name">{currentList ? currentList.name : 'اختر قائمة'}</span>
+        </span>
+        <Icon name="chevron-left" size={18} />
       </button>
 
       <ListDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={closeDrawer}
         currentListId={currentListId}
-        onNavigate={setCurrentListId}
+        onNavigate={handleNavigate}
       />
 
-      {currentListId === null ? (
-        <p style={{ color: 'var(--color-ink-soft)', padding: '12px 4px' }}>
-          اختر قائمة من الأعلى لعرض مهامها، أو أنشئ قائمة جديدة.
-        </p>
-      ) : (
-        <>
-          <QuickAdd allowType onAdd={handleAdd} placeholder="اكتب اسم مهمة أو مشروع جديد…" />
-
-          <div style={{ marginTop: 6 }}>
-            {rootTasks.length === 0 && (
-              <p style={{ color: 'var(--color-ink-soft)', padding: '28px 4px' }}>
-                لا توجد مهام في هذه القائمة بعد.
-              </p>
-            )}
-            {rootTasks.map((t) => (
-              <TaskTree key={t.id} task={t} allTasks={allTasks} />
-            ))}
+      {loaded && currentListId === null ? (
+        <div className="empty">
+          <div className="empty-icon">
+            <Icon name="folder-plus" size={26} />
           </div>
+          <p className="empty-title">لا توجد قوائم بعد</p>
+          <p className="empty-text">أنشئ أول قائمة لتنظيم مشاريعك ومهامك.</p>
+          <button type="button" className="btn btn-primary" onClick={() => setDrawerOpen(true)}>
+            <Icon name="plus" size={18} />
+            إنشاء قائمة
+          </button>
+        </div>
+      ) : (
+        currentListId !== null && (
+          <>
+            <QuickAdd
+              key={currentListId}
+              allowType
+              onAdd={handleAdd}
+              placeholder={`أضف إلى «${currentList.name}»…`}
+            />
 
-          {completedRootTasks.length > 0 && (
-            <div style={{ marginTop: 20 }}>
-              <button
-                onClick={() => setShowCompleted((v) => !v)}
-                style={{
-                  border: 'none',
-                  background: 'none',
-                  color: 'var(--color-ink-soft)',
-                  fontSize: 13,
-                  padding: '4px 4px',
-                }}
-              >
-                {showCompleted ? '▾' : '◀'} المهام المنجزة ({completedRootTasks.length})
-              </button>
-
-              {showCompleted && (
-                <div style={{ marginTop: 8 }}>
-                  {completedRootTasks.map((t) => (
-                    <TaskTree key={t.id} task={t} allTasks={allTasks} />
-                  ))}
+            <div className="task-list">
+              {loaded && rootTasks.length === 0 && (
+                <div className="empty">
+                  <div className="empty-icon">
+                    <Icon name="inbox" size={26} />
+                  </div>
+                  <p className="empty-title">
+                    {completedRootTasks.length ? 'كل شيء هنا منجز' : 'القائمة فارغة'}
+                  </p>
+                  <p className="empty-text">اكتب مهمة أو مشروعاً في الحقل أعلاه واضغط Enter.</p>
                 </div>
               )}
+              {rootTasks.map((t) => (
+                <TaskTree key={t.id} task={t} allTasks={allTasks} />
+              ))}
             </div>
-          )}
-        </>
+
+            {completedRootTasks.length > 0 && (
+              <section className="section" style={{ marginTop: 20 }}>
+                <button
+                  type="button"
+                  className="disclosure"
+                  onClick={() => setShowCompleted((v) => !v)}
+                  aria-expanded={showCompleted}
+                >
+                  <span className={`chevron ${showCompleted ? 'is-open' : ''}`}>
+                    <Icon name="chevron-left" size={16} strokeWidth={2.4} />
+                  </span>
+                  المهام المنجزة
+                  <span className="count-chip">{completedRootTasks.length}</span>
+                </button>
+                <Collapsible open={showCompleted}>
+                  <div className="task-list" style={{ marginTop: 4 }}>
+                    {completedRootTasks.map((t) => (
+                      <TaskTree key={t.id} task={t} allTasks={allTasks} />
+                    ))}
+                  </div>
+                </Collapsible>
+              </section>
+            )}
+          </>
+        )
       )}
-    </div>
+    </main>
   );
 }

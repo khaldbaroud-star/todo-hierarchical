@@ -1,20 +1,26 @@
 import { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import ListBrowser from './ListBrowser';
+import Icon from './Icon';
 
 /**
- * لوحة جانبية منزلقة (Drawer) تحتضن ListBrowser بدل عرضه دائماً في أعلى
- * الصفحة. لا تلمس أي منطق داخلي في ListBrowser - فقط تتحكم في الظهور/الإخفاء
- * وتُغلق تلقائياً بعد اختيار قائمة (onNavigate) لتجربة أفضل على الهاتف.
+ * لوحة جانبية منزلقة (Drawer) تحتضن ListBrowser. لا تلمس أي منطق داخلي في
+ * ListBrowser - فقط تتحكم في الظهور/الإخفاء وتُغلق تلقائياً بعد اختيار قائمة.
+ * تُرسم في body عبر Portal، وتقفل تمرير الصفحة خلفها أثناء فتحها.
  */
 export default function ListDrawer({ open, onClose, currentListId, onNavigate }) {
-  // إغلاق بمفتاح Escape - مفيد على الحاسوب
+  // إغلاق بمفتاح Escape + قفل تمرير الصفحة الخلفية
   useEffect(() => {
     if (!open) return undefined;
     function handleKey(e) {
       if (e.key === 'Escape') onClose();
     }
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    document.body.classList.add('is-locked');
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      document.body.classList.remove('is-locked');
+    };
   }, [open, onClose]);
 
   function handleNavigate(listId) {
@@ -22,72 +28,28 @@ export default function ListDrawer({ open, onClose, currentListId, onNavigate })
     onClose();
   }
 
-  return (
+  return createPortal(
     <>
-      {/* خلفية معتمة تُغلق اللوحة عند الضغط عليها */}
-      <div
-        onClick={onClose}
-        style={{
-          position: 'fixed',
-          inset: 0,
-          background: 'rgba(43, 42, 37, 0.35)',
-          zIndex: 900,
-          opacity: open ? 1 : 0,
-          pointerEvents: open ? 'auto' : 'none',
-          transition: 'opacity 0.25s ease',
-        }}
-      />
+      <div className={`drawer-backdrop ${open ? 'is-open' : ''}`} onClick={onClose} />
 
-      {/* اللوحة الجانبية نفسها - تنزلق من اليمين (جهة بداية القراءة في RTL) */}
-      <div
-        style={{
-          position: 'fixed',
-          top: 0,
-          bottom: 0,
-          right: 0,
-          width: 'min(320px, 85vw)',
-          background: 'var(--color-canvas)',
-          borderInlineStart: '1px solid var(--color-line)',
-          boxShadow: 'var(--shadow-card)',
-          zIndex: 901,
-          transform: open ? 'translateX(0)' : 'translateX(100%)',
-          transition: 'transform 0.25s ease',
-          display: 'flex',
-          flexDirection: 'column',
-          paddingTop: 'env(safe-area-inset-top)',
-        }}
+      <aside
+        className={`drawer ${open ? 'is-open' : ''}`}
+        aria-hidden={!open}
+        inert={!open}
+        aria-label="القوائم"
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '14px 16px',
-            borderBottom: '1px solid var(--color-line)',
-            flexShrink: 0,
-          }}
-        >
-          <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 22, margin: 0 }}>القوائم</h2>
-          <button
-            onClick={onClose}
-            aria-label="إغلاق"
-            style={{
-              width: 30,
-              height: 30,
-              border: 'none',
-              background: 'none',
-              fontSize: 18,
-              color: 'var(--color-ink-soft)',
-            }}
-          >
-            ✕
+        <div className="drawer-head">
+          <h2 className="drawer-title">القوائم</h2>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="إغلاق">
+            <Icon name="x" size={20} />
           </button>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', padding: '14px 16px' }}>
+        <div className="drawer-body">
           <ListBrowser currentListId={currentListId} onNavigate={handleNavigate} />
         </div>
-      </div>
-    </>
+      </aside>
+    </>,
+    document.body
   );
 }

@@ -11,62 +11,55 @@ import { getDeviceId, setDeviceId } from '../db/deviceId';
 import { exportData, importData } from '../utils/exportImport';
 import { syncNow } from '../sync/syncEngine';
 import { resetAllTasks } from '../logic/taskLogic';
+import PageHeader from '../components/PageHeader';
+import Icon from '../components/Icon';
+import { confirmDialog, toast } from '../ui/feedback';
 
 const LAST_SYNC_KEY = 'todo_app_last_sync';
 
-function SectionCard({ title, subtitle, children }) {
+function SettingsCard({ icon, title, subtitle, danger = false, children }) {
   return (
-    <section
-      style={{
-        background: 'var(--color-surface)',
-        border: '1px solid var(--color-line)',
-        borderRadius: 'var(--radius-lg)',
-        padding: 20,
-        marginBottom: 16,
-      }}
-    >
-      <h2 style={{ fontSize: 16, margin: 0 }}>{title}</h2>
-      {subtitle && <p style={{ color: 'var(--color-ink-soft)', fontSize: 13, marginTop: 4 }}>{subtitle}</p>}
-      <div style={{ marginTop: 14 }}>{children}</div>
+    <section className="card settings-card">
+      <div className="settings-head">
+        <span className={`settings-icon ${danger ? 'is-danger' : ''}`}>
+          <Icon name={icon} size={20} />
+        </span>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <h2 className="settings-title">{title}</h2>
+          {subtitle && <p className="settings-sub">{subtitle}</p>}
+        </div>
+      </div>
+      <div className="settings-body">{children}</div>
     </section>
   );
 }
 
-function Button({ children, onClick, variant = 'default' }) {
-  const styles = {
-    default: { background: 'var(--color-surface)', color: 'var(--color-ink)', border: '1px solid var(--color-line)' },
-    primary: { background: 'var(--color-growth)', color: '#fff', border: '1px solid var(--color-growth)' },
-  };
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        padding: '8px 16px',
-        borderRadius: 'var(--radius-md)',
-        fontSize: 14,
-        ...styles[variant],
-      }}
-    >
-      {children}
-    </button>
-  );
+function formatDate(iso) {
+  try {
+    return new Date(iso).toLocaleString('ar-DZ', { dateStyle: 'medium', timeStyle: 'short' });
+  } catch {
+    return new Date(iso).toLocaleString();
+  }
 }
 
 export default function SettingsPage() {
   const [deviceIdValue, setDeviceIdValue] = useState(getDeviceId());
   const [editingId, setEditingId] = useState(false);
-  const [message, setMessage] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [lastSync, setLastSync] = useState(localStorage.getItem(LAST_SYNC_KEY));
   const fileInputRef = useRef(null);
 
-
-    const [authStatus, setAuthStatus] = useState(getAuthStatus());
+  const [authStatus, setAuthStatus] = useState(getAuthStatus());
   const [authEmail, setAuthEmail] = useState(getSessionEmail());
   const gBtnRef = useRef(null);
 
+  function markSynced() {
+    const now = new Date().toISOString();
+    localStorage.setItem(LAST_SYNC_KEY, now);
+    setLastSync(now);
+  }
+
   async function handleGoogleCredential(resp) {
-    setMessage('');
     try {
       const session = await signInWithGoogle(resp.credential);
       setAuthStatus('active');
@@ -76,43 +69,48 @@ export default function SettingsPage() {
       // على الخادم تحت UUID منفصل عن الحساب
       const migrated = await migrateDeviceData();
       await syncNow();
-
-      const now = new Date().toISOString();
-      localStorage.setItem(LAST_SYNC_KEY, now);
-      setLastSync(now);
-      setMessage(
-        `تم تسجيل الدخول وربط بياناتك بحسابك — رُبطت ${migrated.migrated_tasks} مهمة و${migrated.migrated_lists} قائمة، وتمت المزامنة.`
+      markSynced();
+      toast(
+        `تم تسجيل الدخول — رُبطت ${migrated.migrated_tasks} مهمة و${migrated.migrated_lists} قائمة بحسابك.`,
+        { duration: 5000 }
       );
     } catch (err) {
-      setMessage('فشل تسجيل الدخول أو الربط: ' + err.message);
+      toast('فشل تسجيل الدخول أو الربط: ' + err.message, { tone: 'error', duration: 5000 });
     }
   }
 
-  function handleSignOut() {
+  async function handleSignOut() {
+    if (authStatus === 'active') {
+      const ok = await confirmDialog({
+        title: 'تسجيل الخروج؟',
+        message: 'ستبقى مهامك على هذا الجهاز، وستعود المزامنة لاستخدام معرّف الجهاز.',
+        confirmText: 'تسجيل الخروج',
+      });
+      if (!ok) return;
+    }
     signOut();
     setAuthStatus('none');
     setAuthEmail(null);
-    setMessage('تم تسجيل الخروج. ستعود المزامنة لاستخدام UUID الجهاز.');
+    toast('تم تسجيل الخروج', { tone: 'info' });
   }
 
   useEffect(() => {
     if (authStatus === 'active') return;
-    renderGoogleButton(gBtnRef.current, handleGoogleCredential).catch((err) => setMessage(err.message));
+    renderGoogleButton(gBtnRef.current, handleGoogleCredential).catch((err) =>
+      toast(err.message, { tone: 'error' })
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authStatus]);
 
   async function handleSyncNow() {
+    if (syncing) return;
     setSyncing(true);
-    setMessage('');
     try {
       const result = await syncNow();
-      const now = new Date().toISOString();
-      localStorage.setItem(LAST_SYNC_KEY, now);
-      setLastSync(now);
-      setMessage(
-        `تمت المزامنة بنجاح — أُرسلت ${result.pushed} مهمة، وتحدّثت ${result.updatedLocally} مهمة محلياً من الخادم.`
-      );
+      markSynced();
+      toast(`تمت المزامنة — أُرسلت ${result.pushed} مهمة، وتحدّثت ${result.updatedLocally} محلياً.`);
     } catch (err) {
-      setMessage('فشلت المزامنة: ' + err.message + ' (تأكد من الاتصال بالإنترنت)');
+      toast('فشلت المزامنة: ' + err.message + ' (تأكد من الاتصال بالإنترنت)', { tone: 'error', duration: 5000 });
     } finally {
       setSyncing(false);
     }
@@ -121,31 +119,54 @@ export default function SettingsPage() {
   function handleSaveDeviceId() {
     const trimmed = deviceIdValue.trim();
     if (!trimmed) {
-      setMessage('خطأ: UUID لا يمكن أن يكون فارغاً');
+      toast('المعرّف لا يمكن أن يكون فارغاً', { tone: 'error' });
       return;
     }
     setDeviceId(trimmed);
+    setDeviceIdValue(trimmed);
     setEditingId(false);
-    setMessage('تم تحديث UUID الجهاز بنجاح.');
+    toast('تم تحديث معرّف الجهاز');
   }
-    async function handleResetAllTasks() {
-    if (!window.confirm('Delete ALL tasks? This cannot be undone from the app.')) return;
-    if (!window.confirm('Are you absolutely sure? Every task and project will be removed.')) return;
+
+  async function handleCopyDeviceId() {
+    try {
+      await navigator.clipboard.writeText(deviceIdValue);
+      toast('نُسخ المعرّف');
+    } catch {
+      toast('تعذّر النسخ، انسخه يدوياً', { tone: 'error' });
+    }
+  }
+
+  async function handleResetAllTasks() {
+    const first = await confirmDialog({
+      title: 'حذف كل المهام؟',
+      message: 'ستُحذف كل المهام والمشاريع من كل أجهزتك المتزامنة. القوائم تبقى كما هي.',
+      confirmText: 'متابعة',
+      tone: 'danger',
+    });
+    if (!first) return;
+    const second = await confirmDialog({
+      title: 'هل أنت متأكد تماماً؟',
+      message: 'لا يمكن التراجع عن هذه العملية من داخل التطبيق.',
+      confirmText: 'نعم، احذف الكل',
+      tone: 'danger',
+    });
+    if (!second) return;
 
     try {
       const count = await resetAllTasks();
-      setMessage(`${count} tasks were deleted.`);
       try {
         await syncNow();
-        const now = new Date().toISOString();
-        localStorage.setItem(LAST_SYNC_KEY, now);
-        setLastSync(now);
-        setMessage(`${count} tasks were deleted and the change was synced.`);
+        markSynced();
+        toast(`حُذفت ${count} مهمة وتمت مزامنة التغيير.`);
       } catch {
-        setMessage(`${count} tasks were deleted locally. Press "مزامنة الآن" when you are online to apply it on your other devices.`);
+        toast(`حُذفت ${count} مهمة محلياً. اضغط «مزامنة الآن» عند الاتصال لتطبيقها على أجهزتك الأخرى.`, {
+          tone: 'info',
+          duration: 6000,
+        });
       }
     } catch (err) {
-      setMessage('Reset failed: ' + err.message);
+      toast('فشل الحذف: ' + err.message, { tone: 'error' });
     }
   }
 
@@ -153,62 +174,82 @@ export default function SettingsPage() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      const ok = await confirmDialog({
+        title: 'استيراد النسخة الاحتياطية؟',
+        message: 'سيستبدل الاستيراد كل المهام الحالية على هذا الجهاز بمحتوى الملف، ولا يمكن التراجع.',
+        confirmText: 'استيراد',
+        tone: 'danger',
+      });
+      if (!ok) return;
       const count = await importData(file);
-      setMessage(`تم استيراد ${count} مهمة بنجاح. أعد تحميل الصفحة لرؤية النتيجة كاملة.`);
+      toast(`تم استيراد ${count} مهمة بنجاح.`);
     } catch (err) {
-      setMessage('خطأ أثناء الاستيراد: ' + err.message);
+      toast('خطأ أثناء الاستيراد: ' + err.message, { tone: 'error' });
     } finally {
       e.target.value = '';
     }
   }
 
   return (
-  <div style={{ maxWidth: 640, margin: '0 auto', padding: '32px 20px 60px' }}>
-    <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 36, margin: 0 }}>
-      المهام الهرمي
-    </h1>
+    <main className="page">
+      <PageHeader eyebrow="المهام الهرمي" title="الإعدادات" subtitle="الحساب، المزامنة، والنسخ الاحتياطي" />
 
-    <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 24, margin: '16px 0 0' }}>
-      الإعدادات
-    </h2>
-
-    <p style={{ color: 'var(--color-ink-soft)', marginTop: 4, marginBottom: 28 }}>
-      النسخ الاحتياطي وهوية هذا الجهاز
-    </p>
-
-      <SectionCard
+      <SettingsCard
+        icon="user"
         title="حساب Google"
-        subtitle="اختياري — يوحّد بياناتك بين أجهزتك دون نسخ UUID يدوياً"
+        subtitle="اختياري — يوحّد بياناتك بين أجهزتك دون نسخ المعرّف يدوياً"
       >
         {authStatus === 'active' ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 14 }}>
-              مسجَّل الدخول: <strong>{authEmail}</strong>
-            </span>
-            <Button onClick={handleSignOut}>تسجيل الخروج</Button>
+          <div className="account-row">
+            <span className="avatar">{(authEmail || '?').charAt(0)}</span>
+            <span className="account-email">{authEmail}</span>
+            <button type="button" className="btn btn-sm" onClick={handleSignOut}>
+              <Icon name="log-out" size={16} />
+              خروج
+            </button>
           </div>
         ) : (
           <>
             {authStatus === 'expired' && (
-              <p style={{ fontSize: 13, color: 'var(--color-brick)', marginTop: 0 }}>
-                انتهت جلسة تسجيل الدخول. سجّل الدخول من جديد، أو اضغط «العمل بدون حساب».
+              <p className="warn-note" style={{ marginTop: 0, marginBottom: 12 }}>
+                <Icon name="alert" size={16} />
+                انتهت جلسة تسجيل الدخول. سجّل الدخول من جديد، أو اختر العمل بدون حساب.
               </p>
             )}
-            <div ref={gBtnRef} />
+            <div ref={gBtnRef} style={{ minHeight: 44 }} />
             {authStatus === 'expired' && (
-              <div style={{ marginTop: 10 }}>
-                <Button onClick={handleSignOut}>العمل بدون حساب</Button>
-              </div>
+              <button type="button" className="btn btn-sm" style={{ marginTop: 10 }} onClick={handleSignOut}>
+                العمل بدون حساب
+              </button>
             )}
           </>
         )}
-      </SectionCard>
+      </SettingsCard>
 
+      <SettingsCard
+        icon="cloud"
+        title="المزامنة"
+        subtitle="يرسل مهامك المحلية ويجلب أي تحديثات من أجهزتك الأخرى"
+      >
+        <div className="row-wrap">
+          <button type="button" className="btn btn-primary" onClick={handleSyncNow} disabled={syncing}>
+            <Icon name="refresh" size={17} className={syncing ? 'spin' : undefined} />
+            {syncing ? 'جارِ المزامنة…' : 'مزامنة الآن'}
+          </button>
+          {lastSync && <span className="muted">آخر مزامنة: {formatDate(lastSync)}</span>}
+        </div>
+      </SettingsCard>
 
-      <SectionCard title="النسخ الاحتياطي">
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <Button variant="primary" onClick={exportData}>تصدير نسخة احتياطية</Button>
-          <Button onClick={() => fileInputRef.current?.click()}>استيراد نسخة</Button>
+      <SettingsCard icon="download" title="النسخ الاحتياطي" subtitle="احفظ نسخة من مهامك في ملف، أو استرجعها لاحقاً">
+        <div className="row-wrap">
+          <button type="button" className="btn btn-primary" onClick={exportData}>
+            <Icon name="download" size={17} />
+            تصدير نسخة
+          </button>
+          <button type="button" className="btn" onClick={() => fileInputRef.current?.click()}>
+            <Icon name="upload" size={17} />
+            استيراد نسخة
+          </button>
           <input
             type="file"
             accept="application/json"
@@ -217,116 +258,78 @@ export default function SettingsPage() {
             style={{ display: 'none' }}
           />
         </div>
-        <p style={{ fontSize: 12, color: 'var(--color-brick)', marginTop: 10 }}>
-          تنبيه: الاستيراد يستبدل كل المهام الحالية في هذا الجهاز بمحتوى الملف، ولا يمكن التراجع عن هذه العملية.
+        <p className="warn-note">
+          <Icon name="alert" size={16} />
+          الاستيراد يستبدل كل المهام الحالية في هذا الجهاز بمحتوى الملف، ولا يمكن التراجع عنه.
         </p>
-      </SectionCard>
+      </SettingsCard>
 
-      <SectionCard
-        title="المزامنة مع الخادم"
-        subtitle="يدفع مهامك المحلية ويسحب أي تحديثات من أجهزة أخرى بنفس UUID"
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-          <Button variant="primary" onClick={handleSyncNow}>
-            {syncing ? 'جارِ المزامنة…' : 'مزامنة الآن'}
-          </Button>
-          {lastSync && (
-            <span style={{ fontSize: 12, color: 'var(--color-ink-soft)' }}>
-              آخر مزامنة: {new Date(lastSync).toLocaleString('ar')}
-            </span>
-          )}
-        </div>
-      </SectionCard>
-
-      <SectionCard
+      <SettingsCard
+        icon="phone"
         title="هوية الجهاز"
-        subtitle="يُستخدم هذا المعرّف لربط مهام هذا الجهاز بجهاز آخر عبر Cloudflare"
+        subtitle="يُستخدم هذا المعرّف لربط مهام هذا الجهاز بجهاز آخر عند عدم استخدام حساب"
       >
         {editingId ? (
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <>
             <input
+              className="input"
               value={deviceIdValue}
               onChange={(e) => setDeviceIdValue(e.target.value)}
-              style={{
-                flex: 1,
-                minWidth: 240,
-                padding: '8px 10px',
-                border: '1px solid var(--color-line)',
-                borderRadius: 'var(--radius-sm)',
-              }}
+              dir="ltr"
+              style={{ fontFamily: 'var(--font-mono)', fontSize: 13 }}
+              autoFocus
             />
-            <Button variant="primary" onClick={handleSaveDeviceId}>حفظ</Button>
-            <Button onClick={() => setEditingId(false)}>إلغاء</Button>
-          </div>
+            <div className="row-wrap" style={{ marginTop: 10 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveDeviceId}>
+                حفظ
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setDeviceIdValue(getDeviceId());
+                  setEditingId(false);
+                }}
+              >
+                إلغاء
+              </button>
+            </div>
+          </>
         ) : (
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <code
-              style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 13,
-                background: 'var(--color-canvas)',
-                padding: '5px 10px',
-                borderRadius: 'var(--radius-sm)',
-              }}
-            >
-              {deviceIdValue}
-            </code>
-            <Button onClick={() => setEditingId(true)}>تعديل</Button>
-          </div>
+          <>
+            <code className="code-chip">{deviceIdValue}</code>
+            <div className="row-wrap" style={{ marginTop: 10 }}>
+              <button type="button" className="btn btn-sm" onClick={handleCopyDeviceId}>
+                <Icon name="copy" size={16} />
+                نسخ
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setEditingId(true)}>
+                <Icon name="pencil" size={16} />
+                تعديل
+              </button>
+            </div>
+          </>
         )}
-      </SectionCard>
-            <SectionCard
-        title="Reset all tasks"
-        subtitle="Deletes every task and project on all your synced devices. Lists are kept."
+      </SettingsCard>
+
+      <SettingsCard
+        icon="trash"
+        danger
+        title="حذف كل المهام"
+        subtitle="يحذف كل المهام والمشاريع من كل أجهزتك المتزامنة. القوائم تبقى كما هي."
       >
-        <button
-          onClick={handleResetAllTasks}
-          style={{
-            padding: '8px 16px',
-            borderRadius: 'var(--radius-md)',
-            border: '1px solid var(--color-brick)',
-            background: 'var(--color-brick-soft)',
-            color: 'var(--color-brick)',
-            fontSize: 14,
-          }}
-        >
-          Reset all tasks
+        <button type="button" className="btn btn-danger" onClick={handleResetAllTasks}>
+          <Icon name="trash" size={17} />
+          حذف كل المهام
         </button>
-      </SectionCard>
+      </SettingsCard>
 
-      {message && (
-        <p
-          style={{
-            marginTop: 16,
-            padding: 12,
-            background: 'var(--color-growth-soft)',
-            borderRadius: 'var(--radius-md)',
-            fontSize: 13,
-          }}
-        >
-          {message}
-        </p>
-      )}
-
-      {/* Privacy Policy link */}
-      <div
-        style={{
-          marginTop: 32,
-          paddingTop: 16,
-          borderTop: '1px solid var(--color-line)',
-          textAlign: 'center',
-          fontSize: 13,
-        }}
-      >
-        <a
-          href="/privacy-policy.html"
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{ color: 'var(--color-ink-soft)' }}
-        >
-          سياسة الخصوصية (Privacy Policy)
+      <div className="settings-footer">
+        <a href="/privacy-policy.html" target="_blank" rel="noopener noreferrer">
+          <Icon name="shield" size={15} />
+          سياسة الخصوصية
         </a>
       </div>
-    </div>
+    </main>
   );
 }

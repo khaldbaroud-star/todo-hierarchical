@@ -21,8 +21,8 @@ export default defineConfig({
         description: 'تطبيق شخصي لإدارة المهام الفردية والمركّبة بشكل هرمي',
         lang: 'ar',
         dir: 'rtl',
-        theme_color: '#2e7d32',
-        background_color: '#ffffff',
+        theme_color: '#f4f6f4',
+        background_color: '#f4f6f4',
         display: 'standalone',
         start_url: '/',
         icons: [

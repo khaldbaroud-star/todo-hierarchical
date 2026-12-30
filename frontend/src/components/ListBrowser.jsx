@@ -1,7 +1,11 @@
 import { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { DEFAULT_LIST_ID } from '../db/db';
-import { getChildLists, createList, deleteList, moveList } from '../logic/listLogic';
+import { getChildLists, createList, deleteList, moveList, renameList } from '../logic/listLogic';
+import Icon from './Icon';
+import Menu, { MenuItem } from './Menu';
+import { confirmDialog, toast, haptic } from '../ui/feedback';
 
 /**
  * نموذج صغير لإنشاء قائمة جديدة: مربع إدخال، وأسفله زرا "إضافة" و"إلغاء"
@@ -18,47 +22,23 @@ function NewListForm({ placeholder, onSubmit, onCancel }) {
   }
 
   return (
-    <div style={{ marginTop: 8, marginBottom: 8 }}>
+    <div className="inline-form reveal">
       <input
         autoFocus
+        className="input"
         value={name}
         onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && submit()}
-        placeholder={placeholder}
-        style={{
-          width: '100%',
-          padding: '8px 10px',
-          border: '1px solid var(--color-line)',
-          borderRadius: 'var(--radius-sm)',
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') submit();
+          if (e.key === 'Escape') onCancel();
         }}
+        placeholder={placeholder}
       />
-      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-        <button
-          onClick={submit}
-          style={{
-            flex: 1,
-            padding: '8px 14px',
-            borderRadius: 'var(--radius-sm)',
-            border: '1px solid var(--color-growth)',
-            background: 'var(--color-growth)',
-            color: '#fff',
-            fontSize: 13,
-          }}
-        >
+      <div className="inline-form-actions">
+        <button type="button" className="btn btn-primary btn-sm" onClick={submit} disabled={!name.trim()}>
           إضافة
         </button>
-        <button
-          onClick={onCancel}
-          style={{
-            flex: 1,
-            padding: '8px 14px',
-            borderRadius: 'var(--radius-sm)',
-            border: '1px solid var(--color-line)',
-            background: 'transparent',
-            color: 'var(--color-ink-soft)',
-            fontSize: 13,
-          }}
-        >
+        <button type="button" className="btn btn-sm" onClick={onCancel}>
           إلغاء
         </button>
       </div>
@@ -74,6 +54,9 @@ function NewListForm({ placeholder, onSubmit, onCancel }) {
 function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
   const [collapsed, setCollapsed] = useState(true);
   const [addingChild, setAddingChild] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuBtnRef = useRef(null);
 
   const children = useLiveQuery(() => getChildLists(list.id), [list.id]) || [];
   const hasChildren = children.length > 0;
@@ -87,136 +70,175 @@ function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
 
   // نحدّث خريطة الأسماء الحية في كل رسم حتى تعكس البطاقة العائمة أثناء
   // السحب اسم القائمة الصحيح دائماً، دون قراءته من نص عنصر DOM (الذي
-  // يحتوي أيضاً على الأيقونات وأزرار +/🗑 فيختلط النص).
+  // يحتوي أيضاً على الأيقونات والأزرار فيختلط النص).
   registerNodeName(list.id, list.name);
 
   async function handleAddChild(name) {
-    await createList({ name, parentListId: list.id });
-    setAddingChild(false);
-    setCollapsed(false); // نظهر القائمة الفرعية الجديدة مباشرة
+    try {
+      await createList({ name, parentListId: list.id });
+      setAddingChild(false);
+      setCollapsed(false); // نظهر القائمة الفرعية الجديدة مباشرة
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    }
   }
 
-  async function handleDelete(e) {
-    e.stopPropagation();
-    if (!window.confirm('حذف هذه القائمة سيحذف كل ما بداخلها من قوائم فرعية ومهام. متابعة؟')) return;
+  async function handleDelete() {
+    setMenuOpen(false);
+    const ok = await confirmDialog({
+      title: `حذف «${list.name}»؟`,
+      message: 'سيُحذف كل ما بداخلها من قوائم فرعية ومهام.',
+      confirmText: 'حذف القائمة',
+      tone: 'danger',
+    });
+    if (!ok) return;
     try {
       await deleteList(list.id);
+      toast('تم حذف القائمة');
     } catch (err) {
-      window.alert(err.message);
+      toast(err.message, { tone: 'error' });
+    }
+  }
+
+  async function finishRename(value) {
+    setRenaming(false);
+    const trimmed = value.trim();
+    if (!trimmed || trimmed === list.name) return;
+    try {
+      await renameList(list.id, trimmed);
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
     }
   }
 
   function handleClick() {
-    if (justDraggedRef.current) return;
+    if (justDraggedRef.current || renaming) return;
     onNavigate(list.id);
   }
 
+  const rowClass = [
+    'list-row',
+    isSelected ? 'is-selected' : '',
+    isDropNest ? 'is-drop-nest' : '',
+    isDragging ? 'is-dragging' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
   return (
-    <div style={{ marginInlineStart: depth > 0 ? 20 : 0 }}>
-      {isDropBefore && (
-        <div style={{ height: 3, background: 'var(--color-growth)', borderRadius: 2, margin: '2px 0' }} />
-      )}
+    <div>
+      {isDropBefore && <div className="drop-line" />}
 
       <div
         ref={(el) => registerNodeRef(list.id, el, list.parent_list_id ?? null)}
         onClick={handleClick}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '9px 10px',
-          marginBottom: 6,
-          background: isSelected ? 'var(--color-growth-soft)' : 'var(--color-surface)',
-          border: isDropNest ? '2px solid var(--color-growth)' : '1px solid var(--color-line)',
-          borderRadius: 'var(--radius-md)',
-          cursor: 'pointer',
-          opacity: isDragging ? 0.4 : 1,
+        className={rowClass}
+        role="button"
+        tabIndex={0}
+        aria-current={isSelected ? 'true' : undefined}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            handleClick();
+          }
         }}
       >
+        <span
+          className="drag-handle"
+          onPointerDown={(e) => startDrag(e, list.id)}
+          onClick={(e) => e.stopPropagation()}
+          title="اسحب لنقل القائمة"
+          aria-label="اسحب لنقل القائمة"
+        >
+          <Icon name="grip" size={18} />
+        </span>
+
         <button
+          type="button"
+          className="task-toggle"
           onClick={(e) => {
             e.stopPropagation();
             setCollapsed((c) => !c);
           }}
+          disabled={!hasChildren}
+          style={{ visibility: hasChildren ? 'visible' : 'hidden' }}
           aria-label={collapsed ? 'فتح الفروع' : 'طي الفروع'}
-          style={{
-            width: 18,
-            height: 18,
-            border: 'none',
-            background: 'none',
-            color: 'var(--color-ink-soft)',
-            visibility: hasChildren ? 'visible' : 'hidden',
-            fontSize: 11,
-            padding: 0,
-            flexShrink: 0,
-          }}
+          aria-expanded={!collapsed}
         >
-          {collapsed ? '◀' : '▾'}
+          <span className={`chevron ${!collapsed ? 'is-open' : ''}`}>
+            <Icon name="chevron-left" size={15} strokeWidth={2.4} />
+          </span>
         </button>
 
-        <span
-          onPointerDown={(e) => startDrag(e, list.id)}
-          onClick={(e) => e.stopPropagation()}
-          title="اسحب لنقل القائمة"
-          style={{
-            cursor: 'grab',
-            color: 'var(--color-ink-soft)',
-            fontSize: 17,
-            lineHeight: 1,
-            touchAction: 'none',
-            padding: '2px 4px',
-            flexShrink: 0,
-          }}
-        >
-          ⠿
+        <span className="list-folder">
+          <Icon name="folder" size={19} />
         </span>
 
-        <span style={{ fontSize: 16, flexShrink: 0 }}>📁</span>
-
-        <span
-          style={{
-            flex: 1,
-            fontSize: 14,
-            color: isSelected ? 'var(--color-growth)' : 'var(--color-ink)',
-            fontWeight: isSelected ? 600 : 400,
-          }}
-        >
-          {list.name}
-        </span>
+        {renaming ? (
+          <input
+            autoFocus
+            className="input input-sm"
+            defaultValue={list.name}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') {
+                e.currentTarget.value = list.name;
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={(e) => finishRename(e.currentTarget.value)}
+            aria-label="اسم القائمة"
+          />
+        ) : (
+          <span className="list-name">{list.name}</span>
+        )}
 
         <button
+          ref={menuBtnRef}
+          type="button"
+          className={`icon-btn ${menuOpen ? 'is-open' : ''}`}
           onClick={(e) => {
             e.stopPropagation();
-            setAddingChild((v) => !v);
+            setMenuOpen((o) => !o);
           }}
-          title="أضف قائمة فرعية هنا"
-          style={{
-            width: 22,
-            height: 22,
-            border: '1px solid var(--color-line)',
-            background: 'var(--color-surface)',
-            borderRadius: 6,
-            fontSize: 13,
-            color: 'var(--color-ink-soft)',
-            flexShrink: 0,
-          }}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="خيارات القائمة"
+          aria-label="خيارات القائمة"
         >
-          +
+          <Icon name="more" size={18} />
         </button>
-
-        {list.id !== DEFAULT_LIST_ID && (
-          <button
-            onClick={handleDelete}
-            title="حذف القائمة"
-            style={{ border: 'none', background: 'none', color: 'var(--color-ink-soft)', fontSize: 13, flexShrink: 0 }}
-          >
-            🗑
-          </button>
-        )}
       </div>
 
+      <Menu open={menuOpen} anchorRef={menuBtnRef} onClose={() => setMenuOpen(false)} label="خيارات القائمة">
+        <MenuItem
+          icon="folder-plus"
+          onSelect={() => {
+            setMenuOpen(false);
+            setAddingChild(true);
+          }}
+        >
+          قائمة فرعية جديدة
+        </MenuItem>
+        <MenuItem
+          icon="pencil"
+          onSelect={() => {
+            setMenuOpen(false);
+            setRenaming(true);
+          }}
+        >
+          إعادة تسمية
+        </MenuItem>
+        {list.id !== DEFAULT_LIST_ID && (
+          <MenuItem icon="trash" danger onSelect={handleDelete}>
+            حذف القائمة
+          </MenuItem>
+        )}
+      </Menu>
+
       {addingChild && (
-        <div style={{ marginInlineStart: 20 }}>
+        <div className="list-children">
           <NewListForm
             placeholder="اسم القائمة الفرعية…"
             onSubmit={handleAddChild}
@@ -225,21 +247,22 @@ function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
         </div>
       )}
 
-      {isDropAfter && (
-        <div style={{ height: 3, background: 'var(--color-growth)', borderRadius: 2, margin: '2px 0' }} />
-      )}
+      {isDropAfter && <div className="drop-line" />}
 
-      {!collapsed &&
-        children.map((child) => (
-          <ListNode
-            key={child.id}
-            list={child}
-            depth={depth + 1}
-            currentListId={currentListId}
-            onNavigate={onNavigate}
-            dragState={dragState}
-          />
-        ))}
+      {!collapsed && hasChildren && (
+        <div className="list-children reveal">
+          {children.map((child) => (
+            <ListNode
+              key={child.id}
+              list={child}
+              depth={depth + 1}
+              currentListId={currentListId}
+              onNavigate={onNavigate}
+              dragState={dragState}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -333,6 +356,7 @@ export default function ListBrowser({ currentListId, onNavigate }) {
   function startDrag(e, listId) {
     e.preventDefault();
     e.stopPropagation();
+    haptic(10);
     setDragId(listId);
     setDragPos({ x: e.clientX, y: e.clientY });
   }
@@ -366,8 +390,9 @@ export default function ListBrowser({ currentListId, onNavigate }) {
         try {
           const destination = await resolveDropHint(hint);
           await moveList(movedId, destination);
+          haptic(8);
         } catch (err) {
-          window.alert(err.message);
+          toast(err.message, { tone: 'error' });
         }
       }
     }
@@ -384,15 +409,20 @@ export default function ListBrowser({ currentListId, onNavigate }) {
   }, [dragId]);
 
   async function handleAddRootList(name) {
-    await createList({ name, parentListId: null });
-    setRootCreating(false);
+    try {
+      await createList({ name, parentListId: null });
+      setRootCreating(false);
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    }
   }
 
   const dragState = { dragId, dropHint, startDrag, registerNodeRef, justDraggedRef, registerNodeName };
   const draggedListLabel = dragId ? nodeNames.current[dragId] : null;
+  const rootDropActive = dropHint?.kind === 'nest' && dropHint.parentListId === null;
 
   return (
-    <div style={{ marginBottom: 20 }}>
+    <div>
       {rootLists.map((list) => (
         <ListNode
           key={list.id}
@@ -405,22 +435,8 @@ export default function ListBrowser({ currentListId, onNavigate }) {
       ))}
 
       {dragId && (
-        <div
-          ref={rootDropZoneRef}
-          style={{
-            marginTop: 4,
-            marginBottom: 10,
-            border: dropHint?.kind === 'nest' && dropHint.parentListId === null
-              ? '2px dashed var(--color-growth)'
-              : '1px dashed var(--color-line)',
-            borderRadius: 'var(--radius-md)',
-            padding: '12px',
-            textAlign: 'center',
-            fontSize: 12,
-            color: 'var(--color-ink-soft)',
-          }}
-        >
-          أفلت هنا لنقلها إلى المستوى الجذري (الأعلى)
+        <div ref={rootDropZoneRef} className={`drop-root reveal ${rootDropActive ? 'is-active' : ''}`}>
+          أفلت هنا لنقلها إلى المستوى الأعلى
         </div>
       )}
 
@@ -431,43 +447,22 @@ export default function ListBrowser({ currentListId, onNavigate }) {
           onCancel={() => setRootCreating(false)}
         />
       ) : (
-        <button
-          onClick={() => setRootCreating(true)}
-          style={{
-            marginTop: 6,
-            border: '1px dashed var(--color-line)',
-            background: 'transparent',
-            color: 'var(--color-ink-soft)',
-            fontSize: 13,
-            padding: '8px 12px',
-            borderRadius: 'var(--radius-md)',
-            width: '100%',
-          }}
-        >
-          + قائمة جذرية جديدة
+        <button type="button" className="add-root-btn" onClick={() => setRootCreating(true)}>
+          <Icon name="folder-plus" size={18} />
+          قائمة جديدة
         </button>
       )}
 
-      {dragId && dragPos && (
-        <div
-          style={{
-            position: 'fixed',
-            left: dragPos.x + 14,
-            top: dragPos.y + 14,
-            padding: '6px 14px',
-            background: 'var(--color-growth)',
-            color: '#fff',
-            borderRadius: 'var(--radius-md)',
-            fontSize: 13,
-            pointerEvents: 'none',
-            zIndex: 1000,
-            boxShadow: 'var(--shadow-card)',
-            whiteSpace: 'nowrap',
-          }}
-        >
-          📁 {draggedListLabel}
-        </div>
-      )}
+      {/* البطاقة العائمة تُرسم في body حتى لا تتأثر بتحويلات (transform) اللوحة الجانبية */}
+      {dragId &&
+        dragPos &&
+        createPortal(
+          <div className="drag-ghost" style={{ left: dragPos.x + 14, top: dragPos.y + 14 }}>
+            <Icon name="folder" size={16} />
+            {draggedListLabel}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

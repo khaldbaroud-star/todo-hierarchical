@@ -1,6 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import ProgressRing from './ProgressRing';
 import QuickAdd from './QuickAdd';
+import Icon from './Icon';
+import Menu, { MenuItem } from './Menu';
+import Collapsible from './Collapsible';
+import { confirmDialog, toast, haptic } from '../ui/feedback';
 import {
   completeTask,
   uncompleteTask,
@@ -17,6 +21,10 @@ function todayStr() {
   return new Date().toISOString().slice(0, 10);
 }
 
+// مدة حركة "الإنجاز" قبل أن تنتقل المهمة لقسم المنجزات - تعطي إحساساً
+// بالإنجاز بدل اختفاء المهمة فجأة من تحت إصبع المستخدم.
+const COMPLETE_DELAY_MS = 380;
+
 function useProgress(taskId, allTasks) {
   const [progress, setProgress] = useState(0);
 
@@ -28,355 +36,308 @@ function useProgress(taskId, allTasks) {
 }
 
 function Badge({ tone, children }) {
-  const map = {
-    brick: {
-      bg: 'var(--color-brick-soft)',
-      fg: 'var(--color-brick)',
-    },
-    amber: {
-      bg: 'var(--color-amber-soft)',
-      fg: 'var(--color-amber)',
-    },
-  };
-
-  const c = map[tone];
-
-  return (
-    <span
-      style={{
-        fontSize: 11,
-        padding: '2px 7px',
-        borderRadius: 999,
-        background: c.bg,
-        color: c.fg,
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}
-    >
-      {children}
-    </span>
-  );
+  return <span className={`badge badge-${tone}`}>{children}</span>;
 }
 
-function IconButton({ children, onClick, title }) {
-  return (
-    <button
-      onClick={onClick}
-      title={title}
-      aria-label={title}
-      style={{
-        width: 26,
-        height: 26,
-        borderRadius: 6,
-        border: '1px solid var(--color-line)',
-        background: 'var(--color-surface)',
-        fontSize: 12,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        color: 'var(--color-ink-soft)',
-        flexShrink: 0,
-        padding: 0,
-      }}
-    >
-      {children}
-    </button>
-  );
+function reportError(err) {
+  toast(err?.message || 'حدث خطأ غير متوقع', { tone: 'error' });
 }
 
 /**
  * عقدة شجرة قابلة للتكرار: تعرض مهمة واحدة وكل أبنائها المتعشّشة.
  * originLabel: يُستخدم فقط لعرض "(من: ...)" في شاشة اليوم للمهام الفرعية.
  */
-export default function TaskTree({
-  task,
-  allTasks,
-  depth = 0,
-  originLabel,
-}) {
+export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
   const [collapsed, setCollapsed] = useState(task.type === 'composite');
   const [addingChild, setAddingChild] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const menuBtnRef = useRef(null);
+  const completeTimer = useRef(null);
 
   const rawChildren = allTasks.filter((t) => t.parent_id === task.id);
-  const activeChildren = rawChildren.filter(
-    (t) => t.status !== 'completed'
-  );
-  const completedChildren = rawChildren.filter(
-    (t) => t.status === 'completed'
-  );
+  const activeChildren = rawChildren.filter((t) => t.status !== 'completed');
+  const completedChildren = rawChildren.filter((t) => t.status === 'completed');
 
   const hasChildren = rawChildren.length > 0;
   const progress = useProgress(task.id, allTasks);
   const missed = task.status !== 'abandoned' && isMissed(task);
-  const isProjectHeading = depth === 0 && task.type === 'composite';
+  const isComposite = task.type === 'composite';
+  const isProjectHeading = depth === 0 && isComposite;
+  // أي مهمة لها أبناء تُعرض كشجرة، حتى لو لم تكن من نوع "مشروع" (بيانات قديمة)
+  const canNest = isComposite || hasChildren;
+  const isDone = task.status === 'completed';
   // المهمة اليومية المستقلة ليس لها قائمة ولا والد؛ لا نعرض لها زر فك الربط
   // لأن فك الربط سيُخرجها من صفحة اليوم دون أن تنتمي إلى قائمة أخرى.
-  const isStandaloneDaily =
-    !task.parent_id && !task.list_id && task.is_in_daily_list;
+  const isStandaloneDaily = !task.parent_id && !task.list_id && task.is_in_daily_list;
+
+  // عندما تتغير الحالة فعلياً في القاعدة تنتهي حالة "قيد الإنجاز" المؤقتة.
+  useEffect(() => {
+    setChecking(false);
+  }, [task.status]);
+
+  useEffect(() => () => clearTimeout(completeTimer.current), []);
+
+  function handleCheck(e) {
+    if (e.target.checked) {
+      haptic(12);
+      setChecking(true);
+      clearTimeout(completeTimer.current);
+      completeTimer.current = setTimeout(() => {
+        completeTask(task.id).catch((err) => {
+          setChecking(false);
+          reportError(err);
+        });
+      }, COMPLETE_DELAY_MS);
+    } else {
+      // تراجع سريع قبل انتهاء الحركة، أو إلغاء إنجاز مهمة منجزة
+      clearTimeout(completeTimer.current);
+      setChecking(false);
+      if (isDone) uncompleteTask(task.id).catch(reportError);
+    }
+  }
 
   async function handleAddChild({ title, type }) {
     await createTask({ title, type, parentId: task.id, dueDate: todayStr() });
   }
 
-  return (
-    <div
-      style={{
-        marginInlineStart: depth > 0 ? 'clamp(8px, 4vw, 20px)' : 0,
-        minWidth: 0,
-        maxWidth: '100%',
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '9px 4px',
-          borderBottom:
-            depth === 0
-              ? '1px solid var(--color-line)'
-              : 'none',
-          minWidth: 0,
-          width: '100%',
-          boxSizing: 'border-box',
-          flexWrap: 'wrap',
-        }}
-      >
-        <button
-          onClick={() => setCollapsed((c) => !c)}
-          aria-label={
-            collapsed ? 'فتح الفروع' : 'طي الفروع'
-          }
-          style={{
-            width: 18,
-            height: 18,
-            border: 'none',
-            background: 'none',
-            color: 'var(--color-ink-soft)',
-            visibility: hasChildren ? 'visible' : 'hidden',
-            fontSize: 11,
-            padding: 0,
-            flexShrink: 0,
-          }}
-        >
-          {collapsed ? '◀' : '▾'}
-        </button>
+  function toggleAddChild() {
+    setAddingChild((v) => !v);
+    setCollapsed(false);
+  }
 
-        {task.type === 'single' ? (
+  async function toggleDaily() {
+    try {
+      if (task.is_in_daily_list) {
+        await unlinkFromDailyList(task.id);
+        toast('أُزيلت من قائمة اليوم', { tone: 'info' });
+      } else {
+        await linkToDailyList(task.id, todayStr());
+        haptic(8);
+        toast('أُضيفت إلى قائمة اليوم');
+      }
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function handleAbandon() {
+    setMenuOpen(false);
+    try {
+      await abandonTask(task.id);
+      toast('تم التخلّي عن المهمة', { tone: 'info' });
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function handleDelete() {
+    setMenuOpen(false);
+    const ok = await confirmDialog({
+      title: 'حذف هذا العنصر؟',
+      message: hasChildren
+        ? `سيُحذف «${task.title}» مع كل المهام الفرعية بداخله.`
+        : `سيُحذف «${task.title}» نهائياً.`,
+      confirmText: 'حذف',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    try {
+      await deleteTask(task.id);
+      toast('تم الحذف');
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  const rowClass = [
+    'task-row',
+    isDone ? 'is-done' : '',
+    checking ? 'is-checking' : '',
+    task.status === 'abandoned' ? 'is-abandoned' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const titleClass = ['task-title', isProjectHeading ? 'is-project' : isComposite ? 'is-composite' : '']
+    .filter(Boolean)
+    .join(' ');
+
+  const showMeta = originLabel || task.status === 'abandoned' || missed;
+
+  const row = (
+    <div className={rowClass}>
+      {canNest && (
+        <button
+          type="button"
+          className="task-toggle"
+          onClick={() => setCollapsed((c) => !c)}
+          disabled={!hasChildren && !addingChild}
+          aria-label={collapsed ? 'فتح الفروع' : 'طي الفروع'}
+          aria-expanded={!collapsed}
+        >
+          <span className={`chevron ${!collapsed ? 'is-open' : ''}`}>
+            <Icon name="chevron-left" size={16} strokeWidth={2.4} />
+          </span>
+        </button>
+      )}
+
+      {task.type === 'single' ? (
+        <label className="check-hit">
           <input
             type="checkbox"
-            checked={task.status === 'completed'}
-            onChange={(e) =>
-              e.target.checked
-                ? completeTask(task.id)
-                : uncompleteTask(task.id)
-            }
-            style={{
-              accentColor: 'var(--color-growth)',
-              width: 16,
-              height: 16,
-              flexShrink: 0,
-            }}
+            className="check"
+            checked={isDone || checking}
+            onChange={handleCheck}
+            aria-label={`إنجاز: ${task.title}`}
           />
-        ) : (
-          <div
-            style={{
-              flexShrink: 0,
-              display: 'flex',
-              alignItems: 'center',
-            }}
-          >
-            <ProgressRing
-              percent={progress}
-              size={isProjectHeading ? 32 : 26}
-            />
+        </label>
+      ) : (
+        <span className="task-ring">
+          <ProgressRing percent={progress} size={isProjectHeading ? 32 : 28} />
+        </span>
+      )}
+
+      <div
+        className={`task-main ${hasChildren ? 'is-clickable' : ''}`}
+        onClick={hasChildren ? () => setCollapsed((c) => !c) : undefined}
+      >
+        <div className={titleClass}>
+          <span className="strike">{task.title}</span>
+        </div>
+
+        {showMeta && (
+          <div className="task-meta">
+            {originLabel && (
+              <span className="task-origin">
+                <Icon name="corner" size={13} />
+                من: {originLabel}
+              </span>
+            )}
+            {task.status === 'abandoned' && <Badge tone="brick">متروكة</Badge>}
+            {missed && (
+              <Badge tone={isDone ? 'amber' : 'brick'}>{isDone ? 'أُنجزت متأخرة' : 'ضائعة'}</Badge>
+            )}
           </div>
         )}
-
-        <span
-          style={{
-            flex: '1 1 120px',
-            minWidth: 0,
-            maxWidth: '100%',
-            overflowWrap: 'anywhere',
-            wordBreak: 'break-word',
-            fontFamily: isProjectHeading
-              ? 'var(--font-display)'
-              : 'var(--font-body)',
-            fontSize: isProjectHeading
-              ? 'clamp(16px, 4vw, 19px)'
-              : 'clamp(14px, 3.5vw, 15px)',
-            fontWeight:
-              task.type === 'composite' ? 600 : 400,
-            textDecoration:
-              task.status === 'completed'
-                ? 'line-through'
-                : 'none',
-            color:
-              task.status === 'completed'
-                ? 'var(--color-ink-soft)'
-                : 'var(--color-ink)',
-            lineHeight: 1.45,
-          }}
-        >
-          {task.title}
-        </span>
-
-        {originLabel && (
-          <span
-            style={{
-              fontSize: 12,
-              color: 'var(--color-ink-soft)',
-              minWidth: 0,
-              maxWidth: '100%',
-              overflowWrap: 'anywhere',
-              wordBreak: 'break-word',
-              flexShrink: 1,
-            }}
-          >
-            من: {originLabel}
-          </span>
-        )}
-
-        {task.status === 'abandoned' && (
-          <Badge tone="brick">متروكة</Badge>
-        )}
-
-        {missed && (
-          <Badge
-            tone={
-              task.status === 'completed'
-                ? 'amber'
-                : 'brick'
-            }
-          >
-            {task.status === 'completed'
-              ? 'أُنجزت متأخرة'
-              : 'ضائعة'}
-          </Badge>
-        )}
-
-        <div
-          style={{
-            display: 'flex',
-            gap: 4,
-            flexShrink: 0,
-            flexWrap: 'wrap',
-            marginInlineStart: 'auto',
-          }}
-        >
-          {task.type === 'composite' && (
-            <IconButton
-              onClick={() =>
-                setAddingChild((v) => !v)
-              }
-              title="أضف مهمة فرعية"
-            >
-              +
-            </IconButton>
-          )}
-
-          {!isStandaloneDaily && (
-            <IconButton
-              onClick={() =>
-                task.is_in_daily_list
-                  ? unlinkFromDailyList(task.id)
-                  : linkToDailyList(task.id, todayStr())
-              }
-              title={
-                task.is_in_daily_list
-                  ? 'فك الربط باليوميات'
-                  : 'ربط باليوميات'
-              }
-            >
-              {task.is_in_daily_list ? '☀' : '☆'}
-            </IconButton>
-          )}
-
-          <IconButton
-            onClick={() => abandonTask(task.id)}
-            title="تخلٍّ عن المهمة"
-          >
-            ✕
-          </IconButton>
-
-          <IconButton
-            onClick={() => deleteTask(task.id)}
-            title="حذف"
-          >
-            🗑
-          </IconButton>
-        </div>
       </div>
 
-      {addingChild && (
-        <div
-          style={{
-            marginInlineStart: 'clamp(8px, 4vw, 20px)',
-            minWidth: 0,
-            maxWidth: '100%',
-          }}
+      <div className="task-actions">
+        {isComposite && (
+          <button
+            type="button"
+            className={`icon-btn ${addingChild ? 'is-open' : ''}`}
+            onClick={toggleAddChild}
+            title="أضف مهمة فرعية"
+            aria-label="أضف مهمة فرعية"
+          >
+            <Icon name="plus" size={19} />
+          </button>
+        )}
+
+        {!isStandaloneDaily && (
+          <button
+            type="button"
+            className={`icon-btn ${task.is_in_daily_list ? 'is-on' : ''}`}
+            onClick={toggleDaily}
+            aria-pressed={!!task.is_in_daily_list}
+            title={task.is_in_daily_list ? 'إزالة من قائمة اليوم' : 'إضافة إلى قائمة اليوم'}
+            aria-label={task.is_in_daily_list ? 'إزالة من قائمة اليوم' : 'إضافة إلى قائمة اليوم'}
+          >
+            <Icon name={task.is_in_daily_list ? 'sun-filled' : 'sun'} size={19} />
+          </button>
+        )}
+
+        <button
+          ref={menuBtnRef}
+          type="button"
+          className={`icon-btn ${menuOpen ? 'is-open' : ''}`}
+          onClick={() => setMenuOpen((o) => !o)}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title="خيارات أخرى"
+          aria-label="خيارات أخرى"
         >
+          <Icon name="more" size={19} />
+        </button>
+
+        <Menu open={menuOpen} anchorRef={menuBtnRef} onClose={() => setMenuOpen(false)} label="خيارات المهمة">
+          {task.status !== 'abandoned' && (
+            <MenuItem icon="ban" onSelect={handleAbandon}>
+              تخلٍّ عن المهمة
+            </MenuItem>
+          )}
+          <MenuItem icon="trash" danger onSelect={handleDelete}>
+            حذف
+          </MenuItem>
+        </Menu>
+      </div>
+    </div>
+  );
+
+  const childrenBlock = canNest && (
+    <>
+      {addingChild && (
+        <div className="task-children reveal">
           <QuickAdd
+            compact
             allowType
+            autoFocus
             placeholder="اسم المهمة الفرعية…"
             onAdd={handleAddChild}
+            onCancel={() => setAddingChild(false)}
           />
         </div>
       )}
 
-      {!collapsed && (
-        <>
-          {activeChildren.map((child) => (
-            <TaskTree
-              key={child.id}
-              task={child}
-              allTasks={allTasks}
-              depth={depth + 1}
-            />
-          ))}
+      {hasChildren && (
+        <Collapsible open={!collapsed}>
+          <div className="task-children">
+            {activeChildren.map((child) => (
+              <TaskTree key={child.id} task={child} allTasks={allTasks} depth={depth + 1} />
+            ))}
 
-          {completedChildren.length > 0 && (
-            <div
-              style={{
-                marginInlineStart:
-                  'clamp(8px, 4vw, 20px)',
-                minWidth: 0,
-                maxWidth: '100%',
-              }}
-            >
-              <button
-                onClick={() =>
-                  setShowCompleted((v) => !v)
-                }
-                style={{
-                  border: 'none',
-                  background: 'none',
-                  color: 'var(--color-ink-soft)',
-                  fontSize: 12,
-                  padding: '4px 4px',
-                  maxWidth: '100%',
-                  overflowWrap: 'anywhere',
-                }}
-              >
-                {showCompleted ? '▾' : '◀'} المهام
-                المنجزة ({completedChildren.length})
-              </button>
-
-              {showCompleted &&
-                completedChildren.map((child) => (
-                  <TaskTree
-                    key={child.id}
-                    task={child}
-                    allTasks={allTasks}
-                    depth={depth + 1}
-                  />
-                ))}
-            </div>
-          )}
-        </>
+            {completedChildren.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className="disclosure is-sm"
+                  onClick={() => setShowCompleted((v) => !v)}
+                  aria-expanded={showCompleted}
+                >
+                  <span className={`chevron ${showCompleted ? 'is-open' : ''}`}>
+                    <Icon name="chevron-left" size={14} strokeWidth={2.4} />
+                  </span>
+                  المهام المنجزة
+                  <span className="count-chip">{completedChildren.length}</span>
+                </button>
+                <Collapsible open={showCompleted}>
+                  {completedChildren.map((child) => (
+                    <TaskTree key={child.id} task={child} allTasks={allTasks} depth={depth + 1} />
+                  ))}
+                </Collapsible>
+              </>
+            )}
+          </div>
+        </Collapsible>
       )}
+    </>
+  );
+
+  if (depth === 0) {
+    return (
+      <div className="task-card">
+        {row}
+        {childrenBlock}
+      </div>
+    );
+  }
+
+  return (
+    <div className="task-node">
+      {row}
+      {childrenBlock}
     </div>
   );
 }
