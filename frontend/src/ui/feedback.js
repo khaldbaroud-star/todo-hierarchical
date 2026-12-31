@@ -44,14 +44,29 @@ export function dismissToast(id) {
   setTimeout(() => removeToast(id), 220);
 }
 
-/** tone: 'success' | 'error' | 'info' */
-export function toast(message, { tone = 'success', duration = 3200 } = {}) {
+/**
+ * tone: 'success' | 'error' | 'info'
+ * action: { label, onClick } اختياري - زر داخل الرسالة (مثل "تراجع").
+ * الرسائل ذات الزر تبقى أطول قليلاً حتى يلحق المستخدم الضغط عليها.
+ */
+export function toast(message, { tone = 'success', duration, action } = {}) {
   const id = nextId++;
   // لا نكدّس أكثر من 3 رسائل في نفس الوقت
   const kept = state.toasts.slice(-2);
-  setState({ toasts: [...kept, { id, message, tone, leaving: false }] });
-  setTimeout(() => dismissToast(id), duration);
+  setState({ toasts: [...kept, { id, message, tone, action: action || null, leaving: false }] });
+  setTimeout(() => dismissToast(id), duration ?? (action ? 7000 : 3200));
   return id;
+}
+
+const ranActions = new Set();
+
+/** يشغّل زر الرسالة مرة واحدة فقط ثم يغلقها (حتى لو ضُغط أثناء حركة الاختفاء). */
+export function runToastAction(id) {
+  const t = state.toasts.find((x) => x.id === id);
+  if (!t || !t.action || ranActions.has(id)) return;
+  ranActions.add(id);
+  dismissToast(id);
+  t.action.onClick();
 }
 
 /**

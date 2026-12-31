@@ -51,7 +51,7 @@ function NewListForm({ placeholder, onSubmit, onCancel }) {
  * القائمة الحالية مع سهم طي/فتح لعرض فروعها، وتتكرر لعرض كل الفروع المتعشّشة.
  * الضغط على اسم القائمة يحدّدها لعرض مهامها (لا علاقة له بالطي/الفتح).
  */
-function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
+function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragState }) {
   const [collapsed, setCollapsed] = useState(true);
   const [addingChild, setAddingChild] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -130,7 +130,9 @@ function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
       {isDropBefore && <div className="drop-line" />}
 
       <div
-        ref={(el) => registerNodeRef(list.id, el, list.parent_list_id ?? null)}
+        // الوالد كما تُعرض (قائمة والدها محذوف تظهر في الجذر)، لا parent_list_id
+        // الخام: الإفلات بجانبها كان ينقل القائمة إلى ذلك الوالد المحذوف فتختفي
+        ref={(el) => registerNodeRef(list.id, el, parentListId)}
         onClick={handleClick}
         className={rowClass}
         role="button"
@@ -255,6 +257,7 @@ function ListNode({ list, depth, currentListId, onNavigate, dragState }) {
             <ListNode
               key={child.id}
               list={child}
+              parentListId={list.id}
               depth={depth + 1}
               currentListId={currentListId}
               onNavigate={onNavigate}
@@ -343,14 +346,15 @@ export default function ListBrowser({ currentListId, onNavigate }) {
     if (hint.kind === 'nest') {
       return { parentListId: hint.parentListId, beforeId: null };
     }
-    const siblings = await getChildLists(hint.parentListId);
     if (hint.position === 'before') {
       return { parentListId: hint.parentListId, beforeId: hint.targetId };
     }
+    // "بعد" الهدف = قبل الأخ التالي له، محسوباً بدون القائمة المسحوبة نفسها
+    // (وإلا فإن الإفلات أسفل الأخ السابق مباشرة كان ينقلها لآخر القائمة)
+    const siblings = (await getChildLists(hint.parentListId)).filter((l) => l.id !== dragId);
     const idx = siblings.findIndex((l) => l.id === hint.targetId);
-    const next = siblings[idx + 1];
-    const beforeId = next && next.id !== dragId ? next.id : null;
-    return { parentListId: hint.parentListId, beforeId };
+    const next = idx === -1 ? null : siblings[idx + 1];
+    return { parentListId: hint.parentListId, beforeId: next ? next.id : null };
   }
 
   function startDrag(e, listId) {
@@ -427,6 +431,7 @@ export default function ListBrowser({ currentListId, onNavigate }) {
         <ListNode
           key={list.id}
           list={list}
+          parentListId={null}
           depth={0}
           currentListId={currentListId}
           onNavigate={onNavigate}

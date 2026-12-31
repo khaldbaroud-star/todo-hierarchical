@@ -1,26 +1,28 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { classifyForStats } from '../logic/taskLogic';
 import PageHeader from '../components/PageHeader';
 import Icon from '../components/Icon';
 import { confirmDialog, toast } from '../ui/feedback';
+import { buildTaskIndex } from '../logic/treeModel';
+import { arNoun } from '../utils/text';
 
 const STATS_RESET_KEY = 'todo_app_stats_reset_at';
 
+// فترات بأيام كاملة (من منتصف الليل المحلي) بدل "الآن ناقص 7 أيام" التي كانت
+// تجعل الأرقام تتغيّر خلال اليوم نفسه.
 function getRangeStartDate(range) {
-  const now = new Date();
-  if (range === 'today') {
-    now.setHours(0, 0, 0, 0);
-    return now;
-  }
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  if (range === 'today') return start;
   if (range === 'week') {
-    now.setDate(now.getDate() - 7);
-    return now;
+    start.setDate(start.getDate() - 6); // اليوم + 6 أيام قبله
+    return start;
   }
   if (range === 'month') {
-    now.setMonth(now.getMonth() - 1);
-    return now;
+    start.setDate(start.getDate() - 29);
+    return start;
   }
   return null;
 }
@@ -35,7 +37,13 @@ const RANGES = [
 export default function StatsPage() {
   const [range, setRange] = useState('week');
   const [resetAt, setResetAt] = useState(() => localStorage.getItem(STATS_RESET_KEY));
-  const allTasks = useLiveQuery(() => db.tasks.toArray(), []) || [];
+  const rawTasks = useLiveQuery(() => db.tasks.toArray(), []);
+  // نعدّ الخطوات الفعلية فقط (الأوراق) - نفس وحدة حساب التقدّم. سابقاً كان
+  // إنجاز مشروع من 3 خطوات يُحسب 4 مرات (الخطوات + المشروع المكتمل تلقائياً).
+  const { leaves, index } = useMemo(() => {
+    const idx = buildTaskIndex(rawTasks);
+    return { leaves: idx.tasks.filter((t) => idx.children(t.id).length === 0), index: idx };
+  }, [rawTasks]);
   const rangeStart = getRangeStartDate(range);
   const resetDate = resetAt ? new Date(resetAt) : null;
   // نعتمد الأحدث بين بداية الفترة المختارة ولحظة تصفير الإحصائيات
@@ -61,8 +69,7 @@ export default function StatsPage() {
     return raw ? new Date(raw) : null;
   }
 
-  const relevantTasks = allTasks.filter((t) => {
-    if (t.deleted) return false;
+  const relevantTasks = leaves.filter((t) => {
     if (t.status === 'pending') return false;
     if (!effectiveStart) return true;
     const ref = referenceDate(t);
@@ -71,7 +78,8 @@ export default function StatsPage() {
 
   const counts = { completed: 0, missed_then_completed: 0, abandoned: 0 };
   for (const t of relevantTasks) {
-    const category = classifyForStats(t);
+    // الأجداد: خطوة أُنجزت بعد موعد مشروعها المربوط تُحسب متأخرة
+    const category = classifyForStats(t, index.path(t.id));
     if (category) counts[category] += 1;
   }
   const total = counts.completed + counts.missed_then_completed + counts.abandoned;
@@ -107,12 +115,20 @@ export default function StatsPage() {
       <section className="card stats-hero" aria-label="الإجمالي">
         <div className="stats-total">
           <span className="stats-total-num">{total}</span>
-          <span className="stats-total-label">{total === 1 ? 'مهمة منتهية' : 'مهام منتهية'}</span>
+          <span className="stats-total-label">
+            {arNoun(total, { one: 'خطوة منتهية', two: 'خطوتان منتهيتان', few: 'خطوات منتهية', many: 'خطوة منتهية' })}
+          </span>
         </div>
         <p className="muted" style={{ margin: '6px 0 0' }}>
           {total
             ? `${onTimeRate}% منها أُنجزت في وقتها`
             : 'لا توجد مهام منتهية في هذه الفترة (المهام المعلّقة لا تُحتسب)'}
+          {total > 0 && (
+            <>
+              <br />
+              تُحتسب الخطوات الفعلية: المهمة العادية خطوة، والمشروع يُحتسب بخطواته.
+            </>
+          )}
         </p>
 
         {total > 0 && (

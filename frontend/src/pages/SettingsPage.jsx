@@ -14,6 +14,7 @@ import { resetAllTasks } from '../logic/taskLogic';
 import PageHeader from '../components/PageHeader';
 import Icon from '../components/Icon';
 import { confirmDialog, toast } from '../ui/feedback';
+import { arCount, TASK_FORMS } from '../utils/text';
 
 const LAST_SYNC_KEY = 'todo_app_last_sync';
 
@@ -176,13 +177,20 @@ export default function SettingsPage() {
     try {
       const ok = await confirmDialog({
         title: 'استيراد النسخة الاحتياطية؟',
-        message: 'سيستبدل الاستيراد كل المهام الحالية على هذا الجهاز بمحتوى الملف، ولا يمكن التراجع.',
+        message: 'سيستبدل الاستيراد كل المهام الحالية (والقوائم إن كانت في الملف) بمحتوى النسخة، وينتقل ذلك لأجهزتك الأخرى عند المزامنة.',
         confirmText: 'استيراد',
         tone: 'danger',
       });
       if (!ok) return;
-      const count = await importData(file);
-      toast(`تم استيراد ${count} مهمة بنجاح.`);
+      const { count, synced } = await importData(file);
+      if (synced) {
+        toast(`تم استيراد ${arCount(count, TASK_FORMS)} بنجاح.`);
+      } else {
+        toast(
+          `تم استيراد ${arCount(count, TASK_FORMS)} على هذا الجهاز، لكن تعذّر الاتصال بالخادم قبلها؛ مهام أُضيفت من أجهزة أخرى قد تعود عند المزامنة القادمة.`,
+          { tone: 'info', duration: 9000 }
+        );
+      }
     } catch (err) {
       toast('خطأ أثناء الاستيراد: ' + err.message, { tone: 'error' });
     } finally {

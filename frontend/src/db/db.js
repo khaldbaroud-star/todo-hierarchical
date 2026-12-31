@@ -58,7 +58,7 @@ db.version(2)
     original_due_date: string,  // "YYYY-MM-DD"
     status: "pending" | "completed" | "abandoned",
     is_in_daily_list: boolean,
-    completed_at: string | null,   // ISO datetime
+    completed_at: string | null,   // ISO datetime: وقت الإنجاز، أو وقت الترك للمتروكة
     created_at: string,            // ISO datetime
     updated_at: string              // ISO datetime
   }

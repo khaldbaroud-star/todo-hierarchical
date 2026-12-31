@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import Icon from './Icon';
-import { subscribe, getSnapshot, resolveDialog, dismissToast } from '../ui/feedback';
+import { subscribe, getSnapshot, resolveDialog, dismissToast, runToastAction } from '../ui/feedback';
 
 function ConfirmDialog({ dialog }) {
   const cancelRef = useRef(null);
@@ -71,7 +71,19 @@ export default function FeedbackHost() {
             <span className="toast-icon">
               <Icon name={t.tone === 'error' ? 'alert' : 'check-circle'} size={18} />
             </span>
-            <span>{t.message}</span>
+            <span className="toast-text">{t.message}</span>
+            {t.action && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  runToastAction(t.id);
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
           </div>
         ))}
       </div>

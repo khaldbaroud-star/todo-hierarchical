@@ -4,36 +4,28 @@ import QuickAdd from './QuickAdd';
 import Icon from './Icon';
 import Menu, { MenuItem } from './Menu';
 import Collapsible from './Collapsible';
+import MoveSheet from './MoveSheet';
 import { confirmDialog, toast, haptic } from '../ui/feedback';
+import { useTaskIndex, useTreeOptions, useTodayStr } from '../ui/treeContext';
+import { addDays, formatRelativeDay, formatShortDate } from '../utils/date';
 import {
   completeTask,
   uncompleteTask,
   abandonTask,
+  restoreTask,
   deleteTask,
+  undeleteTasks,
   createTask,
-  calculateProgress,
+  renameTask,
+  setTaskType,
   linkToDailyList,
   unlinkFromDailyList,
   isMissed,
 } from '../logic/taskLogic';
 
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
-}
-
 // مدة حركة "الإنجاز" قبل أن تنتقل المهمة لقسم المنجزات - تعطي إحساساً
 // بالإنجاز بدل اختفاء المهمة فجأة من تحت إصبع المستخدم.
 const COMPLETE_DELAY_MS = 380;
-
-function useProgress(taskId, allTasks) {
-  const [progress, setProgress] = useState(0);
-
-  useEffect(() => {
-    calculateProgress(taskId).then(setProgress);
-  }, [taskId, allTasks]);
-
-  return progress;
-}
 
 function Badge({ tone, children }) {
   return <span className={`badge badge-${tone}`}>{children}</span>;
@@ -45,32 +37,66 @@ function reportError(err) {
 
 /**
  * عقدة شجرة قابلة للتكرار: تعرض مهمة واحدة وكل أبنائها المتعشّشة.
- * originLabel: يُستخدم فقط لعرض "(من: ...)" في شاشة اليوم للمهام الفرعية.
+ * تقرأ الأبناء والتقدّم من فهرس الشجرة المشترك (TaskIndexProvider) بدل
+ * استعلام قاعدة البيانات لكل عقدة.
+ *
+ * - originLabel: نص "من: ..." (مسار المهمة) في شاشة اليوم ونتائج البحث.
+ * - plain: يعرض العقدة الجذرية بدون بطاقة (داخل صفحة الشجرة).
  */
-export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
-  const [collapsed, setCollapsed] = useState(task.type === 'composite');
+export default function TaskTree({ task, depth = 0, originLabel, plain = false }) {
+  const index = useTaskIndex();
+  const { hideDone, expandSignal, expandAll, openRoots } = useTreeOptions();
+
+  const isComposite = task.type === 'composite';
+  const [collapsed, setCollapsed] = useState(() => {
+    if (expandSignal) return !expandAll;
+    if (openRoots && depth === 0) return false;
+    return isComposite;
+  });
   const [addingChild, setAddingChild] = useState(false);
   const [showCompleted, setShowCompleted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [moving, setMoving] = useState(false);
   const menuBtnRef = useRef(null);
   const completeTimer = useRef(null);
+  const lastSignal = useRef(expandSignal);
 
-  const rawChildren = allTasks.filter((t) => t.parent_id === task.id);
-  const activeChildren = rawChildren.filter((t) => t.status !== 'completed');
-  const completedChildren = rawChildren.filter((t) => t.status === 'completed');
+  const children = index.children(task.id);
+  const activeChildren = children.filter(
+    (t) => t.status !== 'completed' && !(hideDone && t.status === 'abandoned')
+  );
+  const completedChildren = hideDone ? [] : children.filter((t) => t.status === 'completed');
 
-  const hasChildren = rawChildren.length > 0;
-  const progress = useProgress(task.id, allTasks);
-  const missed = task.status !== 'abandoned' && isMissed(task);
-  const isComposite = task.type === 'composite';
+  const hasChildren = children.length > 0;
+  const progress = index.progress(task.id);
+  const today = useTodayStr();
+  const tomorrow = addDays(today, 1);
+  const missed = task.status !== 'abandoned' && isMissed(task, today);
   const isProjectHeading = depth === 0 && isComposite;
-  // أي مهمة لها أبناء تُعرض كشجرة، حتى لو لم تكن من نوع "مشروع" (بيانات قديمة)
-  const canNest = isComposite || hasChildren;
   const isDone = task.status === 'completed';
+  const isAbandoned = task.status === 'abandoned';
+  const isPending = task.status === 'pending';
+  const ancestors = index.path(task.id);
+  // داخل فرع متروك لا إضافة ولا استعادة جزئية: تُستعاد المهمة الأعلى المتروكة
+  const ancestorAbandoned = ancestors.some((a) => a.status === 'abandoned');
+  const canAddChildren = !isAbandoned && !ancestorAbandoned;
   // المهمة اليومية المستقلة ليس لها قائمة ولا والد؛ لا نعرض لها زر فك الربط
-  // لأن فك الربط سيُخرجها من صفحة اليوم دون أن تنتمي إلى قائمة أخرى.
+  // لأن فك الربط سيُخرجها من صفحة اليوم دون أن تنتمي إلى قائمة أخرى
+  // (يمكن نقلها إلى قائمة من "نقل إلى…").
   const isStandaloneDaily = !task.parent_id && !task.list_id && task.is_in_daily_list;
+  // داخل مشروع مربوط باليوم، الربط يُدار من المشروع نفسه (الربط يشمل الفروع)،
+  // فلا نعرض الشمس على خطواته - كان فك ربط خطوة لا يغيّر شيئاً ظاهراً.
+  // (الجدّ المتروك لا يتحكّم: خطوة معلّقة تحته تُخطَّط بنفسها)
+  const ancestorLinked = ancestors.some((a) => a.is_in_daily_list && a.status !== 'abandoned');
+  // المهمة الضائعة لا يُفك ربطها: كان ذلك يمحو "الضياع" من الإحصائيات بأثر
+  // رجعي - نفس شرط unlinkFromDailyList. والمتروكة لا تُخطَّط (تُستعاد أولاً).
+  const showSun = !isStandaloneDaily && !ancestorLinked && !isAbandoned && !isMissed(task, today);
+  const canBackToToday = !!task.is_in_daily_list && isPending && task.due_date < today && !ancestorLinked;
+  const canPlanTomorrow =
+    isPending && !ancestorLinked && !(task.is_in_daily_list && task.due_date === tomorrow);
+  const plannedAhead = !!task.is_in_daily_list && isPending && !ancestorLinked && task.due_date > today;
 
   // عندما تتغير الحالة فعلياً في القاعدة تنتهي حالة "قيد الإنجاز" المؤقتة.
   useEffect(() => {
@@ -78,6 +104,14 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
   }, [task.status]);
 
   useEffect(() => () => clearTimeout(completeTimer.current), []);
+
+  // "فتح الكل / طي الكل" من صفحة الشجرة
+  useEffect(() => {
+    if (expandSignal !== lastSignal.current) {
+      lastSignal.current = expandSignal;
+      setCollapsed(!expandAll);
+    }
+  }, [expandSignal, expandAll]);
 
   function handleCheck(e) {
     if (e.target.checked) {
@@ -99,11 +133,13 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
   }
 
   async function handleAddChild({ title, type }) {
-    await createTask({ title, type, parentId: task.id, dueDate: todayStr() });
+    await createTask({ title, type, parentId: task.id, dueDate: today });
+    setCollapsed(false);
   }
 
-  function toggleAddChild() {
-    setAddingChild((v) => !v);
+  function openAddChild() {
+    setMenuOpen(false);
+    setAddingChild(true);
     setCollapsed(false);
   }
 
@@ -111,12 +147,23 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
     try {
       if (task.is_in_daily_list) {
         await unlinkFromDailyList(task.id);
-        toast('أُزيلت من قائمة اليوم', { tone: 'info' });
+        toast(task.due_date > today ? 'أُلغي التخطيط' : 'أُزيلت من قائمة اليوم', { tone: 'info' });
       } else {
-        await linkToDailyList(task.id, todayStr());
+        await linkToDailyList(task.id, today);
         haptic(8);
-        toast('أُضيفت إلى قائمة اليوم');
+        toast(hasChildren ? 'أُضيفت إلى اليوم مع مهامها الفرعية' : 'أُضيفت إلى قائمة اليوم');
       }
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function planFor(dateStr, message) {
+    setMenuOpen(false);
+    try {
+      await linkToDailyList(task.id, dateStr);
+      haptic(8);
+      toast(message);
     } catch (err) {
       reportError(err);
     }
@@ -125,8 +172,34 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
   async function handleAbandon() {
     setMenuOpen(false);
     try {
-      await abandonTask(task.id);
-      toast('تم التخلّي عن المهمة', { tone: 'info' });
+      const changedIds = await abandonTask(task.id);
+      // التراجع يُرجع ما تغيّر بهذا الترك فقط - لا الخطوات المتروكة سابقاً
+      toast(hasChildren ? 'تم التخلّي عن المشروع وخطواته المتبقية' : 'تم التخلّي عن المهمة', {
+        tone: 'info',
+        action: {
+          label: 'تراجع',
+          onClick: () => restoreTask(task.id, { onlyIds: changedIds }).catch(reportError),
+        },
+      });
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function handleRestore() {
+    setMenuOpen(false);
+    try {
+      await restoreTask(task.id);
+      toast('استُعيدت المهمة');
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function handleMakeSingle() {
+    setMenuOpen(false);
+    try {
+      await setTaskType(task.id, 'single');
     } catch (err) {
       reportError(err);
     }
@@ -138,14 +211,27 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
       title: 'حذف هذا العنصر؟',
       message: hasChildren
         ? `سيُحذف «${task.title}» مع كل المهام الفرعية بداخله.`
-        : `سيُحذف «${task.title}» نهائياً.`,
+        : `سيُحذف «${task.title}».`,
       confirmText: 'حذف',
       tone: 'danger',
     });
     if (!ok) return;
     try {
-      await deleteTask(task.id);
-      toast('تم الحذف');
+      const ids = await deleteTask(task.id);
+      toast('تم الحذف', {
+        action: ids.length ? { label: 'تراجع', onClick: () => undeleteTasks(ids).catch(reportError) } : undefined,
+      });
+    } catch (err) {
+      reportError(err);
+    }
+  }
+
+  async function finishRename(value) {
+    setEditing(false);
+    const title = value.trim();
+    if (!title || title === task.title) return;
+    try {
+      await renameTask(task.id, title);
     } catch (err) {
       reportError(err);
     }
@@ -155,57 +241,94 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
     'task-row',
     isDone ? 'is-done' : '',
     checking ? 'is-checking' : '',
-    task.status === 'abandoned' ? 'is-abandoned' : '',
+    isAbandoned ? 'is-abandoned' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
-  const titleClass = ['task-title', isProjectHeading ? 'is-project' : isComposite ? 'is-composite' : '']
+  const titleClass = ['task-title', isProjectHeading ? 'is-project' : isComposite || hasChildren ? 'is-composite' : '']
     .filter(Boolean)
     .join(' ');
 
-  const showMeta = originLabel || task.status === 'abandoned' || missed;
+  const showMeta =
+    !editing && (originLabel || isAbandoned || missed || plannedAhead || (hasChildren && collapsed));
+  const leaf = index.leafCounts(task.id);
 
   const row = (
     <div className={rowClass}>
-      {canNest && (
+      {(isComposite || hasChildren) && (
         <button
           type="button"
           className="task-toggle"
           onClick={() => setCollapsed((c) => !c)}
-          disabled={!hasChildren && !addingChild}
+          disabled={!hasChildren}
           aria-label={collapsed ? 'فتح الفروع' : 'طي الفروع'}
           aria-expanded={!collapsed}
         >
-          <span className={`chevron ${!collapsed ? 'is-open' : ''}`}>
+          <span className={`chevron ${!collapsed && hasChildren ? 'is-open' : ''}`}>
             <Icon name="chevron-left" size={16} strokeWidth={2.4} />
           </span>
         </button>
       )}
 
-      {task.type === 'single' ? (
+      {hasChildren ? (
+        <span className="task-ring">
+          <ProgressRing percent={progress} size={isProjectHeading ? 32 : 28} />
+        </span>
+      ) : (
         <label className="check-hit">
           <input
             type="checkbox"
             className="check"
             checked={isDone || checking}
             onChange={handleCheck}
+            disabled={isAbandoned}
+            title={isAbandoned ? 'مهمة متروكة — استعدها أولاً من قائمة الخيارات' : undefined}
             aria-label={`إنجاز: ${task.title}`}
           />
         </label>
-      ) : (
-        <span className="task-ring">
-          <ProgressRing percent={progress} size={isProjectHeading ? 32 : 28} />
-        </span>
       )}
 
       <div
-        className={`task-main ${hasChildren ? 'is-clickable' : ''}`}
-        onClick={hasChildren ? () => setCollapsed((c) => !c) : undefined}
+        className={`task-main ${hasChildren && !editing ? 'is-clickable' : ''}`}
+        onClick={
+          hasChildren && !editing
+            ? (e) => {
+                // النقرة الثانية من نقرة مزدوجة (إعادة التسمية) لا تطوي/تفتح مرة أخرى
+                if (e.detail > 1) return;
+                setCollapsed((c) => !c);
+              }
+            : undefined
+        }
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          // نُلغي أثر النقرة الأولى حتى تبقى الفروع كما كانت
+          if (hasChildren && !editing) setCollapsed((c) => !c);
+          setEditing(true);
+        }}
       >
-        <div className={titleClass}>
-          <span className="strike">{task.title}</span>
-        </div>
+        {editing ? (
+          <input
+            className="input input-sm task-edit"
+            defaultValue={task.title}
+            autoFocus
+            onClick={(e) => e.stopPropagation()}
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.currentTarget.blur();
+              if (e.key === 'Escape') {
+                e.currentTarget.value = task.title;
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={(e) => finishRename(e.currentTarget.value)}
+            aria-label="عنوان المهمة"
+          />
+        ) : (
+          <div className={titleClass}>
+            <span className="strike">{task.title}</span>
+          </div>
+        )}
 
         {showMeta && (
           <div className="task-meta">
@@ -215,28 +338,42 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
                 من: {originLabel}
               </span>
             )}
-            {task.status === 'abandoned' && <Badge tone="brick">متروكة</Badge>}
+            {hasChildren && collapsed && (
+              <span className="task-count num">
+                {leaf.done}/{leaf.total}
+              </span>
+            )}
+            {isAbandoned && <Badge tone="brick">متروكة</Badge>}
             {missed && (
-              <Badge tone={isDone ? 'amber' : 'brick'}>{isDone ? 'أُنجزت متأخرة' : 'ضائعة'}</Badge>
+              <Badge tone={isDone ? 'amber' : 'brick'}>
+                {isDone ? 'أُنجزت متأخرة' : `ضائعة منذ ${formatShortDate(task.original_due_date)}`}
+              </Badge>
+            )}
+            {plannedAhead && (
+              <span className="task-plan">
+                <Icon name="clock" size={13} />
+                {formatRelativeDay(task.due_date, today)}
+              </span>
             )}
           </div>
         )}
       </div>
 
       <div className="task-actions">
-        {isComposite && (
+        {/* يظهر دائماً أثناء الإضافة (بأي عمق) ليكون زر إغلاقها على الهاتف */}
+        {((isComposite && depth === 0 && canAddChildren) || addingChild) && (
           <button
             type="button"
             className={`icon-btn ${addingChild ? 'is-open' : ''}`}
-            onClick={toggleAddChild}
-            title="أضف مهمة فرعية"
-            aria-label="أضف مهمة فرعية"
+            onClick={() => (addingChild ? setAddingChild(false) : openAddChild())}
+            title={addingChild ? 'إغلاق' : 'أضف مهمة فرعية'}
+            aria-label={addingChild ? 'إغلاق إضافة مهمة فرعية' : 'أضف مهمة فرعية'}
           >
-            <Icon name="plus" size={19} />
+            <Icon name={addingChild ? 'x' : 'plus'} size={19} />
           </button>
         )}
 
-        {!isStandaloneDaily && (
+        {showSun && (
           <button
             type="button"
             className={`icon-btn ${task.is_in_daily_list ? 'is-on' : ''}`}
@@ -263,7 +400,55 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
         </button>
 
         <Menu open={menuOpen} anchorRef={menuBtnRef} onClose={() => setMenuOpen(false)} label="خيارات المهمة">
-          {task.status !== 'abandoned' && (
+          <MenuItem
+            icon="pencil"
+            onSelect={() => {
+              setMenuOpen(false);
+              setEditing(true);
+            }}
+          >
+            إعادة تسمية
+          </MenuItem>
+          {isComposite && depth > 0 && canAddChildren && (
+            <MenuItem icon="plus" onSelect={openAddChild}>
+              إضافة مهمة فرعية
+            </MenuItem>
+          )}
+          {!isComposite && canAddChildren && (
+            <MenuItem icon="split" onSelect={openAddChild}>
+              تقسيم إلى مهام فرعية
+            </MenuItem>
+          )}
+          <MenuItem
+            icon="move"
+            onSelect={() => {
+              setMenuOpen(false);
+              setMoving(true);
+            }}
+          >
+            نقل إلى…
+          </MenuItem>
+          {canBackToToday && (
+            <MenuItem icon="sun" onSelect={() => planFor(today, 'أُعيدت إلى قائمة اليوم')}>
+              أعدها لليوم
+            </MenuItem>
+          )}
+          {canPlanTomorrow && (
+            <MenuItem icon="clock" onSelect={() => planFor(tomorrow, 'خُطّطت للغد')}>
+              خطّط للغد
+            </MenuItem>
+          )}
+          {isComposite && !hasChildren && (
+            <MenuItem icon="circle" onSelect={handleMakeSingle}>
+              تحويل إلى مهمة عادية
+            </MenuItem>
+          )}
+          {isAbandoned && !ancestorAbandoned && (
+            <MenuItem icon="undo" onSelect={handleRestore}>
+              استعادة المهمة
+            </MenuItem>
+          )}
+          {isPending && (
             <MenuItem icon="ban" onSelect={handleAbandon}>
               تخلٍّ عن المهمة
             </MenuItem>
@@ -273,10 +458,12 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
           </MenuItem>
         </Menu>
       </div>
+
+      {moving && <MoveSheet task={task} onClose={() => setMoving(false)} />}
     </div>
   );
 
-  const childrenBlock = canNest && (
+  const childrenBlock = (hasChildren || addingChild) && (
     <>
       {addingChild && (
         <div className="task-children reveal">
@@ -295,7 +482,7 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
         <Collapsible open={!collapsed}>
           <div className="task-children">
             {activeChildren.map((child) => (
-              <TaskTree key={child.id} task={child} allTasks={allTasks} depth={depth + 1} />
+              <TaskTree key={child.id} task={child} depth={depth + 1} />
             ))}
 
             {completedChildren.length > 0 && (
@@ -314,10 +501,16 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
                 </button>
                 <Collapsible open={showCompleted}>
                   {completedChildren.map((child) => (
-                    <TaskTree key={child.id} task={child} allTasks={allTasks} depth={depth + 1} />
+                    <TaskTree key={child.id} task={child} depth={depth + 1} />
                   ))}
                 </Collapsible>
               </>
+            )}
+
+            {activeChildren.length === 0 && hideDone && (
+              <p className="muted" style={{ margin: '4px 10px 8px' }}>
+                كل المهام الفرعية منجزة
+              </p>
             )}
           </div>
         </Collapsible>
@@ -325,7 +518,7 @@ export default function TaskTree({ task, allTasks, depth = 0, originLabel }) {
     </>
   );
 
-  if (depth === 0) {
+  if (depth === 0 && !plain) {
     return (
       <div className="task-card">
         {row}
