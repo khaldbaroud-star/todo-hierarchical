@@ -1,6 +1,8 @@
+import ThemeToggle from './ThemeToggle';
+
 /**
  * ترويسة موحّدة لكل الصفحات: سطر صغير علوي (eyebrow) + عنوان كبير + وصف
- * اختياري، مع مكان لأزرار إضافية في الطرف المقابل.
+ * اختياري، مع مكان لأزرار إضافية في الطرف المقابل، وزر الوضع النهاري/الليلي.
  */
 export default function PageHeader({ eyebrow, title, subtitle, actions }) {
   return (
@@ -10,7 +12,10 @@ export default function PageHeader({ eyebrow, title, subtitle, actions }) {
         <h1 className="page-title">{title}</h1>
         {subtitle && <p className="page-subtitle">{subtitle}</p>}
       </div>
-      {actions}
+      <div className="page-header-actions">
+        {actions}
+        <ThemeToggle />
+      </div>
     </header>
   );
 }

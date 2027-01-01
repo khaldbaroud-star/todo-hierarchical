@@ -15,6 +15,36 @@ import PageHeader from '../components/PageHeader';
 import Icon from '../components/Icon';
 import { confirmDialog, toast } from '../ui/feedback';
 import { arCount, TASK_FORMS } from '../utils/text';
+import { useTheme, setThemePref } from '../ui/theme';
+
+const THEME_OPTIONS = [
+  { value: 'system', label: 'حسب الجهاز', icon: 'monitor' },
+  { value: 'light', label: 'نهاري', icon: 'sun' },
+  { value: 'dark', label: 'ليلي', icon: 'moon' },
+];
+
+/** اختيار المظهر: نهاري، ليلي، أو حسب إعداد الجهاز (الافتراضي). */
+function ThemeCard() {
+  const { pref } = useTheme();
+
+  function choose(value, e) {
+    const r = e.currentTarget.getBoundingClientRect();
+    setThemePref(value, { x: r.left + r.width / 2, y: r.top + r.height / 2 });
+  }
+
+  return (
+    <SettingsCard icon={pref === 'dark' ? 'moon' : 'sun'} title="المظهر" subtitle="يمكنك أيضاً التبديل بسرعة من زر الشمس/القمر أعلى كل صفحة">
+      <div className="segmented is-full" role="group" aria-label="المظهر">
+        {THEME_OPTIONS.map((o) => (
+          <button key={o.value} type="button" aria-pressed={pref === o.value} onClick={(e) => choose(o.value, e)}>
+            <Icon name={o.icon} size={16} />
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </SettingsCard>
+  );
+}
 
 const LAST_SYNC_KEY = 'todo_app_last_sync';
 
@@ -200,7 +230,7 @@ export default function SettingsPage() {
 
   return (
     <main className="page">
-      <PageHeader eyebrow="المهام الهرمي" title="الإعدادات" subtitle="الحساب، المزامنة، والنسخ الاحتياطي" />
+      <PageHeader eyebrow="المهام الهرمي" title="الإعدادات" subtitle="الحساب، المزامنة، المظهر، والنسخ الاحتياطي" />
 
       <SettingsCard
         icon="user"
@@ -247,6 +277,8 @@ export default function SettingsPage() {
           {lastSync && <span className="muted">آخر مزامنة: {formatDate(lastSync)}</span>}
         </div>
       </SettingsCard>
+
+      <ThemeCard />
 
       <SettingsCard icon="download" title="النسخ الاحتياطي" subtitle="احفظ نسخة من مهامك في ملف، أو استرجعها لاحقاً">
         <div className="row-wrap">

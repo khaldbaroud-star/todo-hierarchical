@@ -86,7 +86,7 @@ export default function App() {
 
       {TABS.filter((t) => visited.has(t.key)).map(({ key, Page }) => (
         <div key={key} className="page-slot" hidden={screen !== key}>
-          <Page />
+          <Page active={screen === key} />
         </div>
       ))}
 

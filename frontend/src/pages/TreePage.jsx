@@ -1,22 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
-import TaskTree from '../components/TaskTree';
-import QuickAdd from '../components/QuickAdd';
 import PageHeader from '../components/PageHeader';
 import ProgressRing from '../components/ProgressRing';
-import Collapsible from '../components/Collapsible';
+import QuickAdd from '../components/QuickAdd';
 import Icon from '../components/Icon';
-import { TaskIndexProvider, TreeOptionsProvider } from '../components/TreeProviders';
-import { buildTaskIndex, buildListIndex, rootsOfList, rootsWithoutList, listStats, percentOf } from '../logic/treeModel';
-import { createTask } from '../logic/taskLogic';
+import { buildTaskIndex, buildListIndex, listStats, percentOf, rootsWithoutList } from '../logic/treeModel';
+import { buildPackTree, layoutPack, viewFor, interpolateZoom, easeInOutCubic } from '../logic/packModel';
+import { createTask, completeTask, uncompleteTask, restoreTask, isMissed } from '../logic/taskLogic';
 import { createList } from '../logic/listLogic';
-import { useTreeOptions } from '../ui/treeContext';
-import { toast } from '../ui/feedback';
-import { todayStr } from '../utils/date';
-import { normalizeForSearch, arCount, STEP_FORMS, LIST_FORMS } from '../utils/text';
+import { useTodayStr } from '../ui/treeContext';
+import { toast, haptic } from '../ui/feedback';
+import { arCount, STEP_FORMS } from '../utils/text';
 
 const HIDE_DONE_KEY = 'todo_app_tree_hide_done';
+const MAX_CANVAS = 620;
+const GROUP_FONT = '600 12.5px "IBM Plex Sans Arabic", system-ui, sans-serif';
+const LEAF_FONT = '500 11.5px "IBM Plex Sans Arabic", system-ui, sans-serif';
+// اسم الدائرة الحاوية داخل حافتها العليا: خط الأساس على بُعد GROUP_LABEL_DY بكسل
+// شاشة من الحافة، وأعلى الحروف على بُعد GROUP_LABEL_TOP (عنده يُقاس العرض المتاح)
+const GROUP_LABEL_DY = 21;
+const GROUP_LABEL_TOP = 10;
+
+const STATE_LABELS = {
+  done: 'منجزة',
+  today: 'لليوم',
+  pending: 'معلّقة',
+  missed: 'ضائعة',
+  abandoned: 'متروكة',
+};
 
 function readHideDone() {
   try {
@@ -26,7 +38,90 @@ function readHideDone() {
   }
 }
 
-/** حقل نصي صغير لإنشاء قائمة (فرعية أو جذرية) مباشرة من الشجرة. */
+function prefersReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+/** حالة خطوة (ورقة) للّون والوصف. */
+function leafState(task, today) {
+  if (task.status === 'completed') return 'done';
+  if (task.status === 'abandoned') return 'abandoned';
+  if (isMissed(task, today)) return 'missed';
+  if (task.is_in_daily_list && task.due_date === today) return 'today';
+  return 'pending';
+}
+
+/** دائرة يُدخل إليها: قائمة (حتى الفارغة) أو مشروع (حتى الفارغ). غيرها خطوة تُختار. */
+function isContainer(n) {
+  return !!n.children || n.data.kind !== 'task' || !!n.data.group;
+}
+
+// قياس عرض النص لاختصار الأسماء الطويلة بـ"…" داخل الدائرة
+let measureCtx = null;
+const graphemes =
+  typeof Intl !== 'undefined' && Intl.Segmenter
+    ? (() => {
+        const seg = new Intl.Segmenter('ar', { granularity: 'grapheme' });
+        return (text) => Array.from(seg.segment(text), (s) => s.segment);
+      })()
+    : (text) => Array.from(text);
+
+function fitText(text, font, maxWidth) {
+  if (maxWidth < 14) return null;
+  if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d');
+  if (!measureCtx) return text;
+  measureCtx.font = font;
+  if (measureCtx.measureText(text).width <= maxWidth) return text;
+  // القصّ على حدود الحروف الكاملة (لا نقسم رمزاً تعبيرياً أو حرفاً مركّباً)
+  const chars = graphemes(text);
+  const cut = (m) => `${chars.slice(0, m).join('').trimEnd()}…`;
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measureCtx.measureText(cut(mid)).width <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo >= 2 ? cut(lo) : null;
+}
+
+/**
+ * الأسماء الظاهرة بعد التكبير على focus: أبناؤه وأحفاده الكبار بما يكفي. اسم
+ * الدائرة التي تحوي دوائر أعلاها من الداخل (حتى لا يغطي ما بداخلها)، واسم
+ * غيرها في وسطها. k = تكبير العرض النهائي.
+ */
+function buildLabels(focus, k, percentFor, emptyText) {
+  const out = [];
+
+  function add(n, level) {
+    const rs = n.r * k;
+    if (n.children) {
+      if (rs < (level === 1 ? 28 : 46)) return;
+      // العرض المتاح = وتر الدائرة عند أعلى الحروف (أضيق نقطة في سطر الاسم)
+      const d = rs - GROUP_LABEL_TOP;
+      const chord = 2 * Math.sqrt(Math.max(0, rs * rs - d * d)) * 0.92;
+      const pct = percentFor(n);
+      const full = pct === null ? n.data.name : `${n.data.name} · ${pct}%`;
+      const text = fitText(full, GROUP_FONT, chord) === full ? full : fitText(n.data.name, GROUP_FONT, chord);
+      if (text) out.push({ key: n.data.key, x: n.x, y: n.y - n.r, dy: GROUP_LABEL_DY, text, group: true });
+    } else {
+      if (rs < (level === 1 ? 19 : 28)) return;
+      const text = fitText(n.data.name, LEAF_FONT, rs * 2 * 0.8);
+      if (text) out.push({ key: n.data.key, x: n.x, y: n.y, dy: 0, text, group: false });
+    }
+  }
+
+  for (const c of focus.children || []) {
+    add(c, 1);
+    for (const g of c.children || []) add(g, 2);
+  }
+  if (!focus.children && emptyText) {
+    out.push({ key: `${focus.data.key}:empty`, x: focus.x, y: focus.y, dy: 0, text: emptyText, group: false, muted: true });
+  }
+  return out;
+}
+
+/** حقل صغير لإنشاء قائمة (فرعية أو جذرية). */
 function NewListForm({ parentListId, onDone }) {
   const [name, setName] = useState('');
 
@@ -69,165 +164,216 @@ function NewListForm({ parentListId, onDone }) {
 }
 
 /**
- * عقدة قائمة في الشجرة: رأس القائمة (تقدّم مجمّع لكل ما بداخلها) ثم قوائمها
- * الفرعية ثم مهامها الجذرية، وكل مهمة تعرض شجرتها الكاملة عبر TaskTree.
+ * صفحة "الشجرة": كل مهامك كدوائر متداخلة. اضغط دائرة فتكبر بحركة ناعمة حتى
+ * تملأ الشاشة وتظهر ما بداخلها، ثم اضغط داخلها لتنزل أعمق، وهكذا. الضغط خارج
+ * الدائرة الحالية (أو زر الرجوع) يصعد مستوى.
+ *
+ * active: هل التبويب ظاهر. وهو مخفي لا نتابع قاعدة البيانات (لا إعادة حساب
+ * لكل الدوائر مع كل تغيير في صفحة أخرى)، ونُحدّث مرة واحدة عند العودة إليه.
  */
-function ListNode({ list, depth, index, listIndex, statsMemo }) {
-  const { hideDone, expandSignal, expandAll } = useTreeOptions();
-  const [open, setOpen] = useState(() => (expandSignal ? expandAll : depth === 0));
-  const [adding, setAdding] = useState(null); // 'task' | 'list' | null
-  const lastSignal = useRef(expandSignal);
+export default function TreePage({ active = true }) {
+  const cacheRef = useRef(undefined);
+  const data = useLiveQuery(async () => {
+    if (!active) return cacheRef.current; // لا قراءة = لا اشتراك أثناء الإخفاء
+    const tasks = await db.tasks.toArray();
+    const lists = await db.lists.toArray();
+    cacheRef.current = { tasks, lists };
+    return cacheRef.current;
+  }, [active]);
+  const rawTasks = data?.tasks;
+  const rawLists = data?.lists;
+  const loaded = data !== undefined;
 
-  useEffect(() => {
-    if (expandSignal !== lastSignal.current) {
-      lastSignal.current = expandSignal;
-      setOpen(expandAll);
-    }
-  }, [expandSignal, expandAll]);
-
-  const childLists = listIndex.childLists(list.id);
-  const roots = rootsOfList(index, list.id, listIndex);
-  const visibleRoots = hideDone ? roots.filter((t) => t.status === 'pending') : roots;
-  const hiddenCount = roots.length - visibleRoots.length;
-  const stats = listStats(list.id, index, listIndex, statsMemo);
-  const percent = percentOf(stats.done, stats.total);
-  const isEmpty = childLists.length === 0 && roots.length === 0;
-
-  function startAdding(kind) {
-    setAdding((cur) => (cur === kind ? null : kind));
-    setOpen(true);
-  }
-
-  async function addTask({ title, type }) {
-    await createTask({ title, type, parentId: null, dueDate: todayStr(), listId: list.id });
-  }
-
-  return (
-    <div className={`tree-list ${depth === 0 ? 'is-root' : ''}`}>
-      <div className="tree-list-row">
-        <button
-          type="button"
-          className="task-toggle"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          aria-label={open ? `طي ${list.name}` : `فتح ${list.name}`}
-        >
-          <span className={`chevron ${open ? 'is-open' : ''}`}>
-            <Icon name="chevron-left" size={16} strokeWidth={2.4} />
-          </span>
-        </button>
-
-        <button type="button" className="tree-list-main" onClick={() => setOpen((o) => !o)}>
-          <span className="tree-list-icon">
-            <Icon name="folder" size={18} />
-          </span>
-          <span className="tree-list-text">
-            <span className="tree-list-name">{list.name}</span>
-            <span className="tree-list-meta num">
-              {stats.count === 0
-                ? 'فارغة'
-                : stats.pending > 0
-                  ? `${stats.pending} معلّقة · ${stats.done}/${stats.total}`
-                  : stats.done === stats.total
-                    ? `${stats.done}/${stats.total} · مكتملة`
-                    : `${stats.done}/${stats.total}`}
-            </span>
-          </span>
-        </button>
-
-        {stats.total > 0 && (
-          <span className="task-ring">
-            <ProgressRing percent={percent} size={28} />
-          </span>
-        )}
-
-        <div className="task-actions">
-          <button
-            type="button"
-            className={`icon-btn ${adding === 'task' ? 'is-open' : ''}`}
-            onClick={() => startAdding('task')}
-            title={`أضف مهمة إلى «${list.name}»`}
-            aria-label={`أضف مهمة إلى «${list.name}»`}
-          >
-            <Icon name="plus" size={19} />
-          </button>
-          <button
-            type="button"
-            className={`icon-btn ${adding === 'list' ? 'is-open' : ''}`}
-            onClick={() => startAdding('list')}
-            title="قائمة فرعية جديدة"
-            aria-label={`قائمة فرعية جديدة داخل «${list.name}»`}
-          >
-            <Icon name="folder-plus" size={19} />
-          </button>
-        </div>
-      </div>
-
-      {adding && (
-        <div className="tree-children">
-          {adding === 'task' ? (
-            <div className="reveal" style={{ padding: '4px 0 6px' }}>
-              <QuickAdd
-                compact
-                allowType
-                autoFocus
-                placeholder={`مهمة أو مشروع في «${list.name}»…`}
-                onAdd={addTask}
-                onCancel={() => setAdding(null)}
-              />
-            </div>
-          ) : (
-            <NewListForm parentListId={list.id} onDone={() => setAdding(null)} />
-          )}
-        </div>
-      )}
-
-      <Collapsible open={open}>
-        <div className="tree-children">
-          {childLists.map((child) => (
-            <ListNode
-              key={child.id}
-              list={child}
-              depth={depth + 1}
-              index={index}
-              listIndex={listIndex}
-              statsMemo={statsMemo}
-            />
-          ))}
-          {visibleRoots.map((t) => (
-            <TaskTree key={t.id} task={t} plain />
-          ))}
-          {isEmpty && !adding && <p className="tree-note">لا شيء هنا بعد — اضغط + لإضافة مهمة.</p>}
-          {!isEmpty && visibleRoots.length === 0 && hiddenCount > 0 && childLists.length === 0 && (
-            <p className="tree-note">كل مهام هذه القائمة منجزة</p>
-          )}
-          {hiddenCount > 0 && visibleRoots.length > 0 && (
-            <p className="tree-note">+ {hiddenCount} منجزة مخفية</p>
-          )}
-        </div>
-      </Collapsible>
-    </div>
-  );
-}
-
-/**
- * صفحة "الشجرة": كل مهامك في شجرة واحدة: القوائم المتعشّشة ← المشاريع ← المهام
- * الفرعية بأي عمق، مع التقدّم المجمّع على كل مستوى، وبحث سريع وفتح/طي الكل.
- */
-export default function TreePage() {
-  const rawTasks = useLiveQuery(() => db.tasks.toArray(), []);
-  const rawLists = useLiveQuery(() => db.lists.toArray(), []);
+  const today = useTodayStr();
   const index = useMemo(() => buildTaskIndex(rawTasks), [rawTasks]);
   const listIndex = useMemo(() => buildListIndex(rawLists), [rawLists]);
-  // ذاكرة مؤقتة لإحصاءات القوائم، تُبنى من جديد عند أي تغيير في البيانات
   const statsMemo = useMemo(() => new Map(), [index, listIndex]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const [query, setQuery] = useState('');
   const [hideDone, setHideDone] = useState(readHideDone);
-  const [signal, setSignal] = useState({ n: 0, open: true });
-  const [addingRootList, setAddingRootList] = useState(false);
+  const root = useMemo(() => layoutPack(buildPackTree(index, listIndex, { hideDone })), [index, listIndex, hideDone]);
+  const nodes = useMemo(() => root.descendants(), [root]);
+  const byKey = useMemo(() => new Map(nodes.map((n) => [n.data.key, n])), [nodes]);
 
-  const loaded = rawTasks !== undefined && rawLists !== undefined;
+  const [focusKey, setFocusKey] = useState('root');
+  const [trail, setTrail] = useState(['root']); // مسار آخر تكبير - للرجوع لأقرب موجود إن حُذفت الدائرة
+  const [selectedKey, setSelectedKey] = useState(null);
+  const [adding, setAdding] = useState(null); // 'task' | 'list' | 'step' | null
+
+  const focus = useMemo(() => {
+    let n = byKey.get(focusKey);
+    for (let i = trail.length - 1; !n && i >= 0; i--) n = byKey.get(trail[i]);
+    n = n || root;
+    while (n.parent && !isContainer(n)) n = n.parent;
+    return n;
+  }, [byKey, focusKey, trail, root]);
+
+  // موقع كل دائرة بالنسبة للحالية: ابن مباشر (هدف الضغط)، أعمق (الضغط يمرّ
+  // إلى الابن الذي يحويها)، أو خارجها (الضغط يصعد مستوى)
+  const focusSubtree = useMemo(() => new Set(focus.descendants()), [focus]);
+
+  const selectedNode = selectedKey ? byKey.get(selectedKey) : null;
+  const selected = selectedNode && !isContainer(selectedNode) ? selectedNode : null;
+
+  // ---------- الحجم والتكبير ----------
+  const stageRef = useRef(null);
+  const worldRef = useRef(null);
+  const labelsRef = useRef(null);
+  const viewRef = useRef(null);
+  const shownKeyRef = useRef(null);
+  const frameRef = useRef(0);
+  const animatingRef = useRef(false);
+  const [size, setSize] = useState(0);
+
+  useLayoutEffect(() => {
+    const el = stageRef.current;
+    if (!el) return undefined;
+    const measure = () => {
+      const w = Math.floor(el.clientWidth);
+      if (w > 0) setSize(Math.min(w, MAX_CANVAS));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!size) return;
+    const paint = (v) => {
+      const k = size / v[2];
+      worldRef.current?.setAttribute('transform', `translate(${size / 2 - v[0] * k} ${size / 2 - v[1] * k}) scale(${k})`);
+      // --k على طبقة الأسماء فقط: وضعه على كل اللوحة يعيد حساب أنماط كل الدوائر في كل إطار
+      labelsRef.current?.style.setProperty('--k', String(k));
+    };
+    const to = viewFor(focus);
+    const from = viewRef.current;
+    const sameFocus = shownKeyRef.current === focus.data.key;
+    shownKeyRef.current = focus.data.key;
+    cancelAnimationFrame(frameRef.current);
+    if (!from || sameFocus || prefersReducedMotion()) {
+      animatingRef.current = false;
+      viewRef.current = to;
+      paint(to);
+      return;
+    }
+    const path = interpolateZoom(from, to);
+    const duration = Math.min(950, Math.max(480, path.cost * 420));
+    const start = performance.now();
+    animatingRef.current = true;
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const v = path(easeInOutCubic(t));
+      viewRef.current = v;
+      paint(v);
+      if (t < 1) frameRef.current = requestAnimationFrame(step);
+      else animatingRef.current = false;
+    };
+    frameRef.current = requestAnimationFrame(step);
+  }, [focus, size]);
+
+  useEffect(() => () => cancelAnimationFrame(frameRef.current), []);
+
+  // المسار العلوي يُظهر دائماً آخره (الدائرة الحالية) حين يطول
+  const crumbsRef = useRef(null);
+  useLayoutEffect(() => {
+    const el = crumbsRef.current;
+    if (el) el.scrollLeft = getComputedStyle(el).direction === 'rtl' ? -el.scrollWidth : el.scrollWidth;
+  }, [focus]);
+
+  // لوحة المفاتيح وقارئ الشاشة: بعد الدخول من القائمة ينتقل التركيز لعنوان
+  // المستوى الجديد (بدل أن يضيع مع الزر الذي اختفى)، وبعد اختيار خطوة لأزرارها
+  const headingRef = useRef(null);
+  const selectedRef = useRef(null);
+  const pendingFocusRef = useRef(null); // 'heading' | 'card' | null
+  useEffect(() => {
+    const target = pendingFocusRef.current;
+    pendingFocusRef.current = null;
+    if (target === 'heading') headingRef.current?.focus();
+    else if (target === 'card') selectedRef.current?.querySelector('.cp-selected-actions button')?.focus();
+  }, [focus, selectedKey]);
+
+  // بطاقة الخطوة المختارة تحت اللوحة: نُظهرها إن كانت خارج الشاشة
+  useEffect(() => {
+    if (!selectedKey || !selectedRef.current) return;
+    selectedRef.current.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
+  }, [selectedKey]);
+
+  // ---------- الإحصاءات ----------
+  function countsOf(n) {
+    const { kind, list, task } = n.data;
+    if (kind === 'list') return listStats(list.id, index, listIndex, statsMemo);
+    // نفس قاعدة بقية التطبيق: المشروع الفارغ يُحسب خطوة واحدة (منجزة إن أُنجز)،
+    // فتتطابق نسبته مع ما تعرضه القائمة والمشروع الأب
+    if (kind === 'task') return index.leafCounts(task.id);
+    const roots = kind === 'root' ? index.roots : rootsWithoutList(index, listIndex);
+    let done = 0;
+    let total = 0;
+    for (const r of roots) {
+      const c = index.leafCounts(r.id);
+      done += c.done;
+      total += c.total;
+    }
+    return { done, total };
+  }
+
+  function percentFor(n) {
+    const { done, total } = countsOf(n);
+    return total > 0 ? percentOf(done, total) : null;
+  }
+
+  const ancestorAbandoned = (task) => index.path(task.id).some((a) => a.status === 'abandoned');
+  const inAbandonedBranch = (task) => task.status === 'abandoned' || ancestorAbandoned(task);
+
+  // ---------- التنقل ----------
+  function zoomTo(n, { moveFocus = false } = {}) {
+    setTrail(n.ancestors().reverse().map((a) => a.data.key));
+    setFocusKey(n.data.key);
+    setSelectedKey(null);
+    setAdding(null);
+    if (moveFocus) pendingFocusRef.current = 'heading';
+    haptic(6);
+  }
+
+  function goUp(opts) {
+    if (focus.parent) zoomTo(focus.parent, opts);
+  }
+
+  function activate(n, { fromList = false } = {}) {
+    if (isContainer(n)) {
+      zoomTo(n, { moveFocus: fromList });
+      return;
+    }
+    const picking = selectedKey !== n.data.key;
+    setSelectedKey(picking ? n.data.key : null);
+    setAdding(null);
+    if (fromList && picking) pendingFocusRef.current = 'card';
+  }
+
+  function onCanvasClick(e) {
+    // أثناء حركة التكبير تتحرك الدوائر تحت الإصبع: نقرة ثانية سريعة كانت تنزل مستويين
+    if (animatingRef.current) return;
+    const el = e.target.closest ? e.target.closest('[data-key]') : null;
+    const n = el ? byKey.get(el.dataset.key) : null;
+    if (n === focus) {
+      setSelectedKey(null);
+      return;
+    }
+    let stepNode = n;
+    while (stepNode && stepNode.parent && stepNode.parent !== focus) stepNode = stepNode.parent;
+    if (!stepNode || stepNode.parent !== focus) {
+      goUp(); // خارج الدائرة الحالية
+      return;
+    }
+    activate(stepNode);
+  }
+
+  function onEscape(e, opts) {
+    if (e.key === 'Escape' && focus.parent) {
+      e.preventDefault();
+      goUp(opts);
+    }
+  }
 
   function toggleHideDone() {
     setHideDone((v) => {
@@ -241,207 +387,380 @@ export default function TreePage() {
     });
   }
 
-  function expandAllNodes(open) {
-    setSignal((s) => ({ n: s.n + 1, open }));
+  // ---------- الإضافة والإجراءات ----------
+  const fd = focus.data;
+  const focusTask = fd.kind === 'task' ? fd.task : null;
+  const focusLocked = !!focusTask && inAbandonedBranch(focusTask); // داخل فرع متروك: لا إضافة
+  const canAddTask = fd.kind === 'list' || (!!focusTask && !focusLocked);
+  const canAddList = fd.kind === 'list' || fd.kind === 'root';
+  const canRestoreFocus = !!focusTask && focusTask.status === 'abandoned' && !ancestorAbandoned(focusTask);
+  const focusIsEmptyProject = !!focusTask && index.children(focusTask.id).length === 0;
+
+  async function addIntoFocus({ title, type }) {
+    if (fd.kind === 'list') {
+      await createTask({ title, type, parentId: null, dueDate: today, listId: fd.list.id });
+    } else if (focusTask) {
+      await createTask({ title, type, parentId: focusTask.id, dueDate: today });
+    }
   }
 
-  // الإجمالي على مستوى كل الشجرة
-  let done = 0;
-  let total = 0;
-  for (const root of index.roots) {
-    const c = index.leafCounts(root.id);
-    done += c.done;
-    total += c.total;
+  async function addStepToSelected({ title, type }) {
+    const t = selected.data.task;
+    await createTask({ title, type, parentId: t.id, dueDate: today });
+    // صارت مشروعاً: ندخل إليها ونبقي حقل الإضافة مفتوحاً لخطوات أخرى
+    setTrail(selected.ancestors().reverse().map((a) => a.data.key));
+    setFocusKey(selected.data.key);
+    setSelectedKey(null);
+    setAdding('task');
   }
-  const pendingLeaves = total - done;
-  const percent = percentOf(done, total);
-  const rootLists = listIndex.childLists(null);
-  const orphanRoots = rootsWithoutList(index, listIndex);
-  const visibleOrphans = hideDone ? orphanRoots.filter((t) => t.status === 'pending') : orphanRoots;
 
-  const q = normalizeForSearch(query);
-  const results = useMemo(() => {
-    if (!q) return null;
-    return index.tasks.filter((t) => normalizeForSearch(t.title).includes(q));
-  }, [q, index]);
+  async function run(action, success) {
+    try {
+      await action();
+      if (success) toast(success);
+    } catch (err) {
+      toast(err?.message || 'حدث خطأ غير متوقع', { tone: 'error' });
+    }
+  }
 
-  const listNames = useMemo(() => new Map(listIndex.lists.map((l) => [l.id, l.name])), [listIndex]);
+  function toggleDone(t) {
+    if (t.status === 'completed') return run(() => uncompleteTask(t.id));
+    haptic(10);
+    return run(() => completeTask(t.id), `أُنجزت «${t.title}»`);
+  }
 
-  function originOf(task) {
-    const ancestors = index.path(task.id);
-    const root = ancestors.length ? ancestors[0] : task;
+  // ---------- العرض ----------
+  const crumbs = focus.ancestors().reverse();
+  const focusCounts = countsOf(focus);
+  const focusPercent = percentOf(focusCounts.done, focusCounts.total);
+  const kids = (fd.children || []).map((c) => byKey.get(c.key)).filter(Boolean);
+  const isEmptyApp = loaded && !root.children;
+
+  let emptyText = null;
+  if (!focus.children) {
+    if (focusTask && !focusIsEmptyProject) emptyText = 'خطواتها المنجزة مخفية';
+    else if (canAddTask || canAddList) emptyText = 'فارغة — أضف من الأسفل';
+    else emptyText = 'فارغة';
+  }
+
+  const k = size ? size / viewFor(focus)[2] : 1;
+  const labels = size ? buildLabels(focus, k, percentFor, emptyText) : [];
+
+  function focusMeta() {
     const parts = [];
-    if (root.list_id && listNames.has(root.list_id)) parts.push(listNames.get(root.list_id));
-    for (const a of ancestors) parts.push(a.title);
-    return parts.length ? parts.join(' › ') : null;
+    if (focusTask && focusTask.status === 'abandoned') parts.push('متروك');
+    else if (focusTask && ancestorAbandoned(focusTask)) parts.push('داخل مشروع متروك');
+    if (focusIsEmptyProject) {
+      if (focusTask.status === 'completed') parts.push('مشروع فارغ · منجز');
+      else parts.push(canAddTask ? 'مشروع فارغ — أضف أول خطوة' : 'مشروع فارغ');
+    }
+    else if (focusCounts.total === 0) parts.push(fd.kind === 'root' ? 'لا مهام بعد' : 'فارغة');
+    else parts.push(`أُنجز ${focusCounts.done} من ${arCount(focusCounts.total, STEP_FORMS)}`);
+    return parts.join(' · ');
   }
+
+  function metaOf(n) {
+    const { kind, task } = n.data;
+    if (kind === 'task' && !isContainer(n)) return STATE_LABELS[leafState(task, today)];
+    const prefix = kind === 'task' && task.status === 'abandoned' ? 'متروك · ' : '';
+    if (kind === 'task' && index.children(task.id).length === 0) {
+      return `${prefix}مشروع فارغ${task.status === 'completed' ? ' · منجز' : ''}`;
+    }
+    const { done, total } = countsOf(n);
+    if (total === 0) return `${prefix}فارغة`;
+    const hidden = kind === 'task' && !n.children ? ' · المنجز مخفي' : ` · ${percentOf(done, total)}%`;
+    return `${prefix}${done} من ${arCount(total, STEP_FORMS)}${hidden}`;
+  }
+
+  function dotClass(n) {
+    const { kind, task } = n.data;
+    if (kind === 'list') return 'is-list';
+    if (kind === 'orphans') return 'is-orphans';
+    if (isContainer(n)) {
+      if (task.status === 'completed') return 'is-group is-done';
+      if (task.status === 'abandoned') return 'is-group is-abandoned';
+      return 'is-group';
+    }
+    return `is-${leafState(task, today)}`;
+  }
+
+  function nodeClass(n) {
+    const { kind, task } = n.data;
+    let c;
+    if (kind === 'root') c = 'cp-node is-root';
+    else if (kind === 'list') c = 'cp-node is-list';
+    else if (kind === 'orphans') c = 'cp-node is-orphans';
+    else if (isContainer(n)) {
+      c = `cp-node is-group${n.depth % 2 ? ' is-alt' : ''}`;
+      if (task.status === 'completed') c += ' is-done';
+      else if (task.status === 'abandoned') c += ' is-abandoned';
+    } else c = `cp-node is-leaf is-${leafState(task, today)}`;
+
+    if (n === focus) c += ' is-focus';
+    else if (n.parent === focus) c += ' is-target';
+    else if (focusSubtree.has(n)) c += ' is-deep';
+    else c += ' is-outside';
+    if (n.data.key === selectedKey) c += ' is-selected';
+    return c;
+  }
+
+  const sel = selected ? selected.data.task : null;
 
   return (
-    <TaskIndexProvider index={index}>
-      <TreeOptionsProvider hideDone={hideDone} expandSignal={signal.n} expandAll={signal.open}>
-        <main className="page">
-          <PageHeader
-            eyebrow="كل مهامك في مكان واحد"
-            title="الشجرة"
-            actions={
-              <>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => expandAllNodes(true)}
-                  title="فتح الكل"
-                  aria-label="فتح كل الفروع"
-                >
-                  <Icon name="expand-all" size={20} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => expandAllNodes(false)}
-                  title="طي الكل"
-                  aria-label="طي كل الفروع"
-                >
-                  <Icon name="collapse-all" size={20} />
-                </button>
-              </>
-            }
-          />
+    <main className="page">
+      <PageHeader eyebrow="كل مهامك في مكان واحد" title="الشجرة" />
 
-          <section className="hero" aria-label="تقدّم كل المهام">
-            <ProgressRing
-              percent={percent}
-              size={58}
-              strokeWidth={6}
-              color="var(--hero-ink)"
-              trackColor="var(--hero-track)"
-              labelColor="var(--hero-ink)"
-              checkColor="var(--color-growth)"
-            />
-            <div className="hero-text">
-              <p className="hero-title">
-                {total === 0 ? 'شجرتك تنتظر أول غصن' : pendingLeaves === 0 ? 'كل الشجرة مكتملة 🌳' : 'شجرة مهامك'}
-              </p>
-              <p className="hero-sub num">
-                {total === 0
-                  ? 'أضف مهمة إلى أي قائمة لتبدأ'
-                  : `أُنجز ${done} من ${arCount(total, STEP_FORMS)} · ${arCount(rootLists.length, LIST_FORMS)}`}
-              </p>
-            </div>
-          </section>
+      <nav className="cp-bar" aria-label="موقعك في الشجرة">
+        <button
+          type="button"
+          className="icon-btn cp-back"
+          onClick={() => goUp()}
+          disabled={!focus.parent}
+          aria-label="رجوع مستوى للأعلى"
+          title="رجوع"
+        >
+          <Icon name="chevron-left" size={20} className="is-flipped" />
+        </button>
+        <ol className="cp-crumbs" ref={crumbsRef}>
+          {crumbs.map((a, i) => (
+            <li key={a.data.key}>
+              {i > 0 && <Icon name="chevron-left" size={14} className="cp-crumb-sep" />}
+              <button
+                type="button"
+                className={`cp-crumb ${a === focus ? 'is-current' : ''}`}
+                onClick={() => a !== focus && zoomTo(a)}
+                aria-current={a === focus ? 'location' : undefined}
+              >
+                {a.data.name}
+              </button>
+            </li>
+          ))}
+        </ol>
+      </nav>
 
-          <div className="tree-toolbar">
-            <div className="search-box">
-              <Icon name="search" size={18} />
-              <input
-                className="search-input"
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="ابحث في كل المهام…"
-                aria-label="ابحث في كل المهام"
-              />
-              {query && (
-                <button type="button" className="search-clear" onClick={() => setQuery('')} aria-label="مسح البحث">
-                  <Icon name="x" size={16} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className={`chip-toggle ${hideDone ? 'is-on' : ''}`}
-              onClick={toggleHideDone}
-              aria-pressed={hideDone}
-            >
-              <Icon name={hideDone ? 'check-circle' : 'circle'} size={16} />
-              إخفاء المنجز
-            </button>
-          </div>
-
-          {results && (
-            <section className="section" style={{ marginTop: 14 }}>
-              <div className="section-head">
-                <h2 className="section-title">نتائج البحث</h2>
-                <span className="count-chip">{results.length}</span>
-              </div>
-              {results.length === 0 ? (
-                <div className="empty">
-                  <div className="empty-icon">
-                    <Icon name="search" size={26} />
-                  </div>
-                  <p className="empty-title">لا توجد مهمة بهذا الاسم</p>
-                  <p className="empty-text">جرّب كلمة أقصر أو جزءاً من العنوان.</p>
-                </div>
-              ) : (
-                <div className="task-list" style={{ marginTop: 0 }}>
-                  {results.slice(0, 80).map((t) => (
-                    <TaskTree key={t.id} task={t} originLabel={originOf(t)} />
-                  ))}
-                  {results.length > 80 && (
-                    <p className="tree-note">تُعرض أول 80 نتيجة — خصّص البحث أكثر.</p>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* الشجرة تبقى محمّلة أثناء البحث (مخفية فقط) فلا تضيع الفروع المفتوحة
-              ولا نص إضافة لم يُحفظ بعد */}
-          <div hidden={!!results}>
-            <div className="tree">
-              {rootLists.map((list) => (
-                <ListNode
-                  key={list.id}
-                  list={list}
-                  depth={0}
-                  index={index}
-                  listIndex={listIndex}
-                  statsMemo={statsMemo}
-                />
+      <div
+        className="cp-stage"
+        ref={stageRef}
+        onKeyDown={(e) => onEscape(e)}
+        tabIndex={0}
+        aria-label="دوائر المهام: Escape للرجوع مستوى"
+      >
+        {size > 0 && (
+          <svg
+            className={`cp-svg${focus.parent ? ' can-go-up' : ''}`}
+            width={size}
+            height={size}
+            viewBox={`0 0 ${size} ${size}`}
+            onClick={onCanvasClick}
+            role="img"
+            aria-label={`دوائر المهام — أنت في «${fd.name}». استعمل القائمة أسفلها للتنقل بلوحة المفاتيح.`}
+          >
+            <rect className="cp-bg" width={size} height={size} />
+            <g ref={worldRef}>
+              {nodes.map((n) => (
+                <circle key={n.data.key} data-key={n.data.key} cx={n.x} cy={n.y} r={n.r} className={nodeClass(n)} />
               ))}
+              <g ref={labelsRef} className="cp-labels">
+                {labels.map((l) => (
+                  <g key={l.key} transform={`translate(${l.x} ${l.y})`}>
+                    <text
+                      className={`cp-label ${l.group ? 'is-group' : 'is-leaf'}${l.muted ? ' is-muted' : ''}`}
+                      y={l.dy}
+                      textAnchor="middle"
+                      dominantBaseline={l.group ? 'auto' : 'central'}
+                    >
+                      {l.text}
+                    </text>
+                  </g>
+                ))}
+              </g>
+            </g>
+          </svg>
+        )}
+      </div>
 
-              {visibleOrphans.length > 0 && (
-                <div className="tree-list is-root">
-                  <div className="tree-list-row">
-                    <span className="tree-list-icon is-muted">
-                      <Icon name="inbox" size={18} />
-                    </span>
-                    <span className="tree-list-text">
-                      <span className="tree-list-name">بدون قائمة</span>
-                      <span className="tree-list-meta">انقلها لقائمة من «نقل إلى…»</span>
-                    </span>
-                  </div>
-                  <div className="tree-children">
-                    {visibleOrphans.map((t) => (
-                      <TaskTree key={t.id} task={t} plain />
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+      <div className="cp-legend" aria-hidden="true">
+        <span>
+          <i className="cp-dot is-done" />
+          منجزة
+        </span>
+        <span>
+          <i className="cp-dot is-today" />
+          لليوم
+        </span>
+        <span>
+          <i className="cp-dot is-pending" />
+          معلّقة
+        </span>
+        <span>
+          <i className="cp-dot is-missed" />
+          ضائعة
+        </span>
+        <span>
+          <i className="cp-dot is-abandoned" />
+          متروكة
+        </span>
+      </div>
 
-            {loaded && rootLists.length === 0 && orphanRoots.length === 0 && (
-              <div className="empty">
-                <div className="empty-icon">
-                  <Icon name="tree" size={26} />
-                </div>
-                <p className="empty-title">لا توجد قوائم بعد</p>
-                <p className="empty-text">أنشئ قائمة لتبدأ ببناء شجرة مهامك.</p>
-              </div>
+      <section className="card cp-panel" aria-label={`محتوى «${fd.name}»`}>
+        <div className="cp-focus">
+          <ProgressRing percent={focusPercent} size={44} />
+          <div className="cp-focus-text">
+            <h2 className="cp-focus-name" ref={headingRef} tabIndex={-1}>
+              {fd.name}
+            </h2>
+            <p className="cp-focus-meta num">{focusMeta()}</p>
+          </div>
+          <button
+            type="button"
+            className={`chip-toggle cp-hide ${hideDone ? 'is-on' : ''}`}
+            onClick={toggleHideDone}
+            aria-pressed={hideDone}
+          >
+            <Icon name={hideDone ? 'check-circle' : 'circle'} size={16} />
+            إخفاء المنجز
+          </button>
+        </div>
+
+        {(canAddTask || canAddList || canRestoreFocus || (focusIsEmptyProject && !focusLocked)) && (
+          <div className="cp-add-row">
+            {canRestoreFocus && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => run(() => restoreTask(focusTask.id), 'استُعيد المشروع')}
+              >
+                <Icon name="undo" size={16} />
+                استعادة المشروع
+              </button>
             )}
-
-            {addingRootList ? (
-              <NewListForm parentListId={null} onDone={() => setAddingRootList(false)} />
-            ) : (
-              loaded && (
-                <button type="button" className="add-root-btn" onClick={() => setAddingRootList(true)}>
-                  <Icon name="folder-plus" size={18} />
-                  قائمة جديدة
-                </button>
-              )
+            {canAddTask && (
+              <button
+                type="button"
+                className={`btn btn-sm ${adding === 'task' ? 'btn-primary' : ''}`}
+                onClick={() => setAdding((a) => (a === 'task' ? null : 'task'))}
+              >
+                <Icon name="plus" size={16} />
+                {focusTask ? 'خطوة' : 'مهمة'}
+              </button>
+            )}
+            {canAddList && (
+              <button
+                type="button"
+                className={`btn btn-sm ${adding === 'list' ? 'btn-primary' : ''}`}
+                onClick={() => setAdding((a) => (a === 'list' ? null : 'list'))}
+              >
+                <Icon name="folder-plus" size={16} />
+                {fd.kind === 'root' ? 'قائمة جديدة' : 'قائمة فرعية'}
+              </button>
+            )}
+            {focusIsEmptyProject && !focusLocked && (
+              <button type="button" className="btn btn-sm" onClick={() => toggleDone(focusTask)}>
+                <Icon name={focusTask.status === 'completed' ? 'undo' : 'check'} size={16} />
+                {focusTask.status === 'completed' ? 'تراجع عن الإنجاز' : 'إنجاز'}
+              </button>
             )}
           </div>
-        </main>
-      </TreeOptionsProvider>
-    </TaskIndexProvider>
+        )}
+
+        {adding === 'task' && canAddTask && (
+          <div className="reveal cp-add-form">
+            <QuickAdd
+              compact
+              allowType
+              autoFocus
+              placeholder={focusTask ? `خطوة في «${fd.name}»…` : `مهمة أو مشروع في «${fd.name}»…`}
+              onAdd={addIntoFocus}
+              onCancel={() => setAdding(null)}
+            />
+          </div>
+        )}
+        {adding === 'list' && canAddList && (
+          <NewListForm parentListId={fd.kind === 'list' ? fd.list.id : null} onDone={() => setAdding(null)} />
+        )}
+
+        {sel && (
+          <div className="cp-selected reveal" ref={selectedRef}>
+            <div className="cp-selected-head">
+              <i className={`cp-dot ${dotClass(selected)}`} />
+              <span className="cp-selected-title">{selected.data.name}</span>
+              <span className="cp-selected-state">{metaOf(selected)}</span>
+              <button type="button" className="icon-btn" onClick={() => setSelectedKey(null)} aria-label="إغلاق">
+                <Icon name="x" size={18} />
+              </button>
+            </div>
+            <div className="cp-selected-actions">
+              {sel.status === 'abandoned' ? (
+                ancestorAbandoned(sel) ? (
+                  <p className="cp-hint">داخل مشروع متروك — استعد المشروع أولاً.</p>
+                ) : (
+                  <button type="button" className="btn btn-sm" onClick={() => run(() => restoreTask(sel.id), 'استُعيدت المهمة')}>
+                    <Icon name="undo" size={16} />
+                    استعادة
+                  </button>
+                )
+              ) : (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${sel.status === 'completed' ? '' : 'btn-primary'}`}
+                  onClick={() => toggleDone(sel)}
+                >
+                  <Icon name={sel.status === 'completed' ? 'undo' : 'check'} size={16} />
+                  {sel.status === 'completed' ? 'تراجع عن الإنجاز' : 'إنجاز'}
+                </button>
+              )}
+              {!inAbandonedBranch(sel) && (
+                <button
+                  type="button"
+                  className={`btn btn-sm ${adding === 'step' ? 'btn-primary' : ''}`}
+                  onClick={() => setAdding((a) => (a === 'step' ? null : 'step'))}
+                >
+                  <Icon name="split" size={16} />
+                  قسّمها لخطوات
+                </button>
+              )}
+            </div>
+            {adding === 'step' && !inAbandonedBranch(sel) && (
+              <div className="reveal cp-add-form">
+                <QuickAdd
+                  compact
+                  autoFocus
+                  placeholder={`خطوة في «${selected.data.name}»…`}
+                  onAdd={addStepToSelected}
+                  onCancel={() => setAdding(null)}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {kids.length > 0 && (
+          <ul className="cp-kids" onKeyDown={(e) => onEscape(e, { moveFocus: true })}>
+            {kids.map((n) => {
+              const container = isContainer(n);
+              return (
+                <li key={n.data.key}>
+                  <button
+                    type="button"
+                    className={`cp-kid ${n.data.key === selectedKey ? 'is-selected' : ''}`}
+                    onClick={() => activate(n, { fromList: true })}
+                    aria-pressed={container ? undefined : n.data.key === selectedKey}
+                  >
+                    <i className={`cp-dot ${dotClass(n)}`} />
+                    <span className="cp-kid-text">
+                      <span className="cp-kid-name">{n.data.name}</span>
+                      <span className="cp-kid-meta num">{metaOf(n)}</span>
+                    </span>
+                    {container && <Icon name="chevron-left" size={16} className="cp-kid-go" />}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {isEmptyApp && <p className="cp-note">أنشئ أول قائمة لتبدأ ببناء شجرة مهامك.</p>}
+      </section>
+    </main>
   );
 }

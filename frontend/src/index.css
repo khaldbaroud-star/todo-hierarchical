@@ -2,11 +2,12 @@
    نظام التصميم - المهام الهرمي
    الهوية: الأخضر "نمو" كلون أساسي، وثلاثة ألوان حالة ثابتة
    (منجز = أخضر، متأخر = كهرماني، ضائع/متروك = أحمر).
-   كل الألوان متغيرات CSS، والوضع الداكن يُفعَّل تلقائياً حسب إعداد الجهاز.
+   كل الألوان متغيرات CSS، الوضع الليلي: data-theme="dark" على <html> (اختيار المستخدم أو إعداد الجهاز).
    ========================================================================== */
 
 :root {
-  color-scheme: light;
+  /* "only": اختيار النهاري صريح، فلا يعتّمه الوضع الداكن التلقائي في بعض المتصفحات */
+  color-scheme: light only;
 
   --color-canvas: #f4f6f4;
   --color-surface: #ffffff;
@@ -55,41 +56,39 @@
   --tabbar-space: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
+:root[data-theme='dark'] {
+  color-scheme: dark;
 
-    --color-canvas: #0f1311;
-    --color-surface: #171c19;
-    --color-surface-2: #202622;
-    --color-ink: #e8eee9;
-    --color-ink-soft: #a0aca5;
-    --color-ink-faint: #6b7770;
-    --color-line: #262d29;
-    --color-line-strong: #343d38;
+  --color-canvas: #0f1311;
+  --color-surface: #171c19;
+  --color-surface-2: #202622;
+  --color-ink: #e8eee9;
+  --color-ink-soft: #a0aca5;
+  --color-ink-faint: #6b7770;
+  --color-line: #262d29;
+  --color-line-strong: #343d38;
 
-    --color-growth: #2ba36c;
-    --color-growth-strong: #34b578;
-    --color-growth-soft: rgba(43, 163, 108, 0.16);
-    --color-on-growth: #04150c;
+  --color-growth: #2ba36c;
+  --color-growth-strong: #34b578;
+  --color-growth-soft: rgba(43, 163, 108, 0.16);
+  --color-on-growth: #04150c;
 
-    --color-amber: #c99025;
-    --color-amber-ink: #e3ad4f;
-    --color-amber-soft: rgba(201, 144, 37, 0.16);
+  --color-amber: #c99025;
+  --color-amber-ink: #e3ad4f;
+  --color-amber-soft: rgba(201, 144, 37, 0.16);
 
-    --color-brick: #ea5f86;
-    --color-brick-ink: #f27c9c;
-    --color-brick-soft: rgba(234, 95, 134, 0.15);
+  --color-brick: #ea5f86;
+  --color-brick-ink: #f27c9c;
+  --color-brick-soft: rgba(234, 95, 134, 0.15);
 
-    --hero-bg: linear-gradient(140deg, #173a29 0%, #122a1f 100%);
-    --hero-ink: #e8eee9;
-    --hero-ink-soft: rgba(232, 238, 233, 0.7);
-    --hero-track: rgba(232, 238, 233, 0.14);
+  --hero-bg: linear-gradient(140deg, #173a29 0%, #122a1f 100%);
+  --hero-ink: #e8eee9;
+  --hero-ink-soft: rgba(232, 238, 233, 0.7);
+  --hero-track: rgba(232, 238, 233, 0.14);
 
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-pop: 0 18px 44px -12px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
-    --backdrop: rgba(0, 0, 0, 0.55);
-  }
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-pop: 0 18px 44px -12px rgba(0, 0, 0, 0.6), 0 4px 12px -4px rgba(0, 0, 0, 0.4);
+  --backdrop: rgba(0, 0, 0, 0.55);
 }
 
 /* ---------- الأساس ---------- */
@@ -218,6 +217,56 @@ a {
 .page-header-text {
   flex: 1;
   min-width: 0;
+}
+
+.page-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* زر الوضع النهاري/الليلي: الشمس والقمر يتبادلان بدوران */
+.theme-toggle {
+  position: relative;
+  overflow: hidden;
+}
+
+.theme-toggle-icon {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  transition: transform 0.45s var(--ease-spring), opacity 0.25s ease;
+}
+
+.theme-toggle-icon.is-sun {
+  opacity: 0;
+  transform: rotate(-90deg) scale(0.5);
+}
+
+.theme-toggle.is-dark .theme-toggle-icon.is-sun {
+  opacity: 1;
+  transform: none;
+}
+
+.theme-toggle.is-dark .theme-toggle-icon.is-moon {
+  opacity: 0;
+  transform: rotate(90deg) scale(0.5);
+}
+
+/* أثناء تبديل المظهر: لا انتقالات لونية (كانت ألف دائرة تتلاشى داخل حركة الكشف) */
+:root[data-theme-switching] *:not(.theme-toggle-icon),
+:root[data-theme-switching] *::before,
+:root[data-theme-switching] *::after {
+  transition: none !important;
+}
+
+/* انتقال المظهر: اللون الجديد ينتشر كدائرة (theme.js يحرّك الدائرة) */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
 }
 
 .eyebrow {
@@ -1157,18 +1206,6 @@ a {
 
 /* ---------- صفحة الشجرة ---------- */
 
-.tree-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 14px;
-}
-
-.tree-toolbar .search-box {
-  flex: 1;
-  min-width: 0;
-}
-
 .search-box {
   display: flex;
   align-items: center;
@@ -1238,109 +1275,477 @@ a {
   color: var(--color-growth);
 }
 
-.tree {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 14px;
-}
+/* دوائر متداخلة (صفحة الشجرة) - كل الألوان متغيرات فتتبع الوضع الليلي */
 
-.tree-list.is-root {
-  padding: 4px;
-  background: var(--color-surface);
-  border: 1px solid var(--color-line);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-card);
-  animation: row-in 0.28s var(--ease-out) both;
-}
-
-.tree-list-row {
+.cp-bar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 52px;
-  padding: 6px 8px;
-  border-radius: var(--radius-md);
+  gap: 4px;
+  margin: -6px 0 8px;
+  min-height: 36px;
+}
+
+.cp-back:disabled {
+  opacity: 0.35;
+}
+
+.is-flipped {
+  transform: scaleX(-1);
+}
+
+.cp-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.cp-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.cp-crumbs li {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--color-ink-faint);
+}
+
+.cp-crumb {
+  max-width: 11em;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-ink-soft);
+  font-size: 13.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cp-crumb.is-current {
+  color: var(--color-ink);
+  font-weight: 600;
+  cursor: default;
 }
 
 @media (hover: hover) {
-  .tree-list-row:hover {
+  .cp-crumb:not(.is-current):hover {
     background: var(--color-surface-2);
+    color: var(--color-ink);
   }
 }
 
-.tree-list-main {
-  flex: 1;
-  min-width: 0;
+.cp-stage {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
+  justify-content: center;
+  width: 100%;
+  border-radius: var(--radius-xl);
+  outline: none;
 }
 
-.tree-list-icon {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  flex-shrink: 0;
-  border-radius: 10px;
-  background: var(--color-growth-soft);
-  color: var(--color-growth);
+.cp-stage:focus-visible {
+  outline: 2px solid var(--color-growth);
+  outline-offset: 3px;
 }
 
-.tree-list-icon.is-muted {
-  background: var(--color-surface-2);
-  color: var(--color-ink-soft);
+.cp-svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-xl);
+  overflow: hidden;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  animation: fade-in 0.4s ease both;
 }
 
-.tree-list-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  gap: 1px;
+.cp-bg {
+  fill: transparent;
 }
 
-.tree-list-name {
-  font-family: var(--font-display);
-  font-size: 15.5px;
+.cp-node {
+  vector-effect: non-scaling-stroke;
+  stroke-width: 1;
+  cursor: pointer;
+  transition: fill 0.3s ease, fill-opacity 0.3s ease, stroke 0.3s ease;
+}
+
+.cp-node.is-root {
+  fill: var(--color-surface);
+  stroke: var(--color-line);
+  cursor: default;
+}
+
+.cp-node.is-list {
+  fill: var(--color-growth);
+  fill-opacity: 0.07;
+  stroke: var(--color-growth);
+  stroke-opacity: 0.45;
+}
+
+.cp-node.is-orphans {
+  fill: var(--color-ink-faint);
+  fill-opacity: 0.08;
+  stroke: var(--color-ink-faint);
+  stroke-dasharray: 4 3;
+}
+
+.cp-node.is-group {
+  fill: var(--color-surface);
+  stroke: var(--color-line-strong);
+}
+
+.cp-node.is-group.is-alt {
+  fill: var(--color-surface-2);
+}
+
+.cp-node.is-group.is-done {
+  fill: color-mix(in srgb, var(--color-growth) 10%, var(--color-surface));
+  stroke: var(--color-growth);
+  stroke-width: 1.5;
+}
+
+.cp-node.is-group.is-abandoned {
+  fill: var(--color-brick-soft);
+  stroke: var(--color-brick);
+  stroke-dasharray: 4 3;
+}
+
+.cp-node.is-leaf {
+  stroke: none;
+}
+
+.cp-node.is-pending {
+  fill: var(--color-ink-faint);
+  fill-opacity: 0.32;
+}
+
+.cp-node.is-today {
+  fill: var(--color-growth);
+  fill-opacity: 0.22;
+  stroke: var(--color-growth);
+  stroke-width: 1.5;
+}
+
+.cp-node.is-leaf.is-done {
+  fill: var(--color-growth);
+}
+
+.cp-node.is-missed {
+  fill: var(--color-brick);
+  fill-opacity: 0.85;
+}
+
+.cp-node.is-abandoned.is-leaf {
+  fill: var(--color-brick);
+  fill-opacity: 0.16;
+  stroke: var(--color-brick);
+  stroke-dasharray: 3 3;
+}
+
+.cp-node.is-focus {
+  cursor: default;
+}
+
+/* ما هو أعمق من أبناء الدائرة الحالية لا يلتقط الضغط: يمرّ للابن الذي يحويه */
+.cp-node.is-deep {
+  pointer-events: none;
+}
+
+/* خارج الدائرة الحالية = رجوع مستوى */
+.cp-node.is-outside,
+.cp-svg.can-go-up .cp-bg {
+  cursor: zoom-out;
+}
+
+.cp-node.is-leaf.is-selected,
+.cp-node.is-selected {
+  stroke: var(--color-ink);
+  stroke-opacity: 1;
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+
+@media (hover: hover) {
+  .cp-node.is-target:not(.is-selected):hover {
+    stroke: var(--color-growth-strong);
+    stroke-opacity: 1;
+    stroke-width: 2;
+  }
+}
+
+/* الأسماء: حجمها ثابت على الشاشة مهما كبّرت (--k = التكبير الحالي) */
+.cp-label {
+  pointer-events: none;
+  font-family: var(--font-body);
+  fill: var(--color-ink);
+  paint-order: stroke;
+  stroke: var(--color-surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  transform: scale(calc(1 / var(--k, 1)));
+  transform-origin: 0 0;
+  animation: cp-label-in 0.35s ease 0.3s both;
+}
+
+.cp-label.is-group {
+  font-size: 12.5px;
   font-weight: 600;
-  color: var(--color-ink);
-  overflow-wrap: anywhere;
 }
 
-.tree-list-meta {
+.cp-label.is-leaf {
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.cp-label.is-muted {
+  fill: var(--color-ink-faint);
+  font-size: 13px;
+}
+
+@keyframes cp-label-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.cp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  margin: 10px 0 14px;
   font-size: 12px;
   color: var(--color-ink-soft);
 }
 
-.tree-children {
-  margin-inline-start: 22px;
-  padding-inline-start: 6px;
-  border-inline-start: 2px solid var(--color-line);
-  margin-bottom: 4px;
+.cp-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.tree-children > .tree-list {
-  margin-top: 2px;
+.cp-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-surface);
+  box-shadow: inset 0 0 0 1.5px var(--color-line-strong);
 }
 
-.tree-note {
-  margin: 4px 10px 8px;
+.cp-dot.is-done {
+  background: var(--color-growth);
+  box-shadow: none;
+}
+
+.cp-dot.is-today {
+  background: color-mix(in srgb, var(--color-growth) 22%, var(--color-surface));
+  box-shadow: inset 0 0 0 1.5px var(--color-growth);
+}
+
+.cp-dot.is-pending {
+  background: color-mix(in srgb, var(--color-ink-faint) 32%, var(--color-surface));
+  box-shadow: none;
+}
+
+.cp-dot.is-missed {
+  background: var(--color-brick);
+  box-shadow: none;
+}
+
+.cp-dot.is-abandoned {
+  background: var(--color-brick-soft);
+  box-shadow: inset 0 0 0 1.5px var(--color-brick);
+}
+
+.cp-dot.is-list {
+  background: color-mix(in srgb, var(--color-growth) 14%, var(--color-surface));
+  box-shadow: inset 0 0 0 1.5px var(--color-growth);
+}
+
+.cp-dot.is-orphans {
+  box-shadow: inset 0 0 0 1.5px var(--color-ink-faint);
+}
+
+.cp-dot.is-group.is-done {
+  background: color-mix(in srgb, var(--color-growth) 10%, var(--color-surface));
+  box-shadow: inset 0 0 0 1.5px var(--color-growth);
+}
+
+.cp-dot.is-group.is-abandoned {
+  background: var(--color-brick-soft);
+  box-shadow: inset 0 0 0 1.5px var(--color-brick);
+}
+
+.cp-panel {
+  padding: 14px;
+}
+
+.cp-focus {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.cp-focus-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.cp-focus-name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-focus-name:focus {
+  outline: none;
+}
+
+.cp-focus-meta {
+  margin: 2px 0 0;
   font-size: 13px;
+  color: var(--color-ink-soft);
+}
+
+.cp-hide {
+  min-height: 36px;
+  font-size: 12.5px;
+}
+
+.cp-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.cp-add-form {
+  margin-top: 10px;
+}
+
+.cp-selected {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+}
+
+.cp-selected-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cp-selected-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.cp-selected-state {
+  flex-shrink: 0;
+  font-size: 12.5px;
+  color: var(--color-ink-soft);
+}
+
+.cp-selected-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.cp-kids {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--color-line);
+  list-style: none;
+}
+
+.cp-kid {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-ink);
+  text-align: start;
+  transition: background 0.15s ease;
+}
+
+.cp-kid.is-selected {
+  background: var(--color-surface-2);
+}
+
+@media (hover: hover) {
+  .cp-kid:hover {
+    background: var(--color-surface-2);
+  }
+}
+
+.cp-kid-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cp-kid-name {
+  font-size: 14.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-kid-meta {
+  font-size: 12.5px;
   color: var(--color-ink-faint);
 }
 
-@media (max-width: 420px) {
-  .tree-children {
-    margin-inline-start: 14px;
-    padding-inline-start: 4px;
-  }
+.cp-kid-go {
+  color: var(--color-ink-faint);
+}
+
+.cp-hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--color-ink-soft);
+}
+
+.cp-note {
+  margin: 12px 2px 0;
+  font-size: 13px;
+  color: var(--color-ink-faint);
 }
 
 /* ---------- نافذة "نقل إلى…" ---------- */
@@ -2201,10 +2606,8 @@ a {
   animation: toast-in 0.34s var(--ease-spring) both;
 }
 
-@media (prefers-color-scheme: dark) {
-  .toast {
-    background: #2a332e;
-  }
+:root[data-theme='dark'] .toast {
+  background: #2a332e;
 }
 
 .toast.is-leaving {
