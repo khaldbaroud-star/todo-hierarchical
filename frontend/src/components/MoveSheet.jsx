@@ -7,37 +7,55 @@ import { moveTask } from '../logic/taskLogic';
 import { useTaskIndex } from '../ui/treeContext';
 import { toast, haptic } from '../ui/feedback';
 import Icon from './Icon';
-import { normalizeForSearch as normalize } from '../utils/text';
+import { normalizeForSearch as normalize, arCount, TASK_FORMS } from '../utils/text';
 
 /**
  * نافذة "نقل إلى…": تعرض شجرة القوائم والمهام لاختيار المكان الجديد للمهمة
  * (مع كل فروعها). اختيار قائمة = تصبح مهمة جذرية فيها، واختيار مهمة = تصبح
  * مهمة فرعية تحتها. المهمة نفسها وأحفادها غير قابلة للاختيار (منع الحلقات).
+ *
+ * task: مهمة واحدة، أو tasks: عدة مهام (من وضع التحديد) تُنقل معاً لنفس المكان.
+ * onMoved: يُستدعى بعد نقل ناجح (قبل إغلاق النافذة).
  */
-export default function MoveSheet({ task, onClose }) {
+export default function MoveSheet({ task, tasks, onClose, onMoved }) {
   const index = useTaskIndex();
   const rawLists = useLiveQuery(() => db.lists.toArray(), []);
   const listIndex = useMemo(() => buildListIndex(rawLists), [rawLists]);
   const [query, setQuery] = useState('');
   const [closing, setClosing] = useState(false);
   const [busy, setBusy] = useState(false);
+  // لقطة ثابتة عند الفتح: المنقول لا يتغيّر مع كل رسم
+  const [items] = useState(() => tasks || [task]);
+  const first = items[0];
 
   const blocked = useMemo(() => {
-    const s = index.descendantIds(task.id);
-    s.add(task.id);
+    const s = new Set();
+    for (const t of items) {
+      s.add(t.id);
+      for (const d of index.descendantIds(t.id)) s.add(d);
+    }
     return s;
-  }, [index, task.id]);
+  }, [index, items]);
 
-  const ancestors = index.path(task.id);
-  const currentParentId = ancestors.length ? ancestors[ancestors.length - 1].id : null;
-  const rootTask = index.rootOf(task.id) || task;
+  const parentOf = (t) => {
+    const p = index.path(t.id);
+    return p.length ? p[p.length - 1].id : null;
+  };
+  // "الموقع الحالي" يُعطَّل فقط إن كان مشتركاً بين كل المنقول
+  const parents = items.map(parentOf);
+  const currentParentId = parents.every((p) => p === parents[0]) ? parents[0] : undefined;
   // القائمة الحالية فعلاً فقط: مهمة بلا قائمة (مهمة يوم مستقلة) تُعرض داخل "عام"
   // لكنها ليست فيها، فيبقى "عام" هدفاً متاحاً لها (كان معطّلاً فلا مخرج لها).
-  const ownListId = rootTask.list_id && listIndex.byId.has(rootTask.list_id) ? rootTask.list_id : null;
-  const isRootNow = !currentParentId;
+  const ownListOf = (t) => {
+    const root = index.rootOf(t.id) || t;
+    return root.list_id && listIndex.byId.has(root.list_id) ? root.list_id : null;
+  };
+  const isRootNow = currentParentId === null;
+  const ownListId = isRootNow && items.every((t) => ownListOf(t) === ownListOf(first)) ? ownListOf(first) : null;
   const isCurrentList = (listId) => isRootNow && ownListId === listId;
+  const rootTask = index.rootOf(first.id) || first;
   // فقط لفتح الطريق إلى مكان المهمة الحالي
-  const currentRootListId = ownListId || DEFAULT_LIST_ID;
+  const currentRootListId = ownListOf(rootTask) || DEFAULT_LIST_ID;
 
   // لا نقل داخل فرع متروك (يُستعاد أولاً)
   const abandonedBranch = (t) => t.status === 'abandoned' || index.path(t.id).some((a) => a.status === 'abandoned');
@@ -48,7 +66,7 @@ export default function MoveSheet({ task, onClose }) {
   if (!seeded && rawLists) {
     const s = new Set();
     for (const l of listIndex.listPath(currentRootListId)) s.add(`l:${l.id}`);
-    for (const t of index.path(task.id)) s.add(`t:${t.id}`);
+    for (const t of index.path(first.id)) s.add(`t:${t.id}`);
     setExpanded(s);
     setSeeded(true);
   }
@@ -83,15 +101,27 @@ export default function MoveSheet({ task, onClose }) {
   async function moveTo(dest, label) {
     if (busy) return;
     setBusy(true);
-    try {
-      await moveTask(task.id, dest);
-      haptic(10);
-      toast(`نُقلت إلى «${label}»`);
-      close();
-    } catch (err) {
-      toast(err.message, { tone: 'error' });
-      setBusy(false);
+    let moved = 0;
+    let failure = null;
+    for (const t of items) {
+      try {
+        await moveTask(t.id, dest);
+        moved++;
+      } catch (err) {
+        failure = failure || err;
+      }
     }
+    if (failure && moved === 0) {
+      toast(failure.message, { tone: 'error' });
+      setBusy(false);
+      return;
+    }
+    haptic(10);
+    if (items.length === 1) toast(`نُقلت إلى «${label}»`);
+    else if (failure) toast(`نُقلت ${moved} من ${items.length} إلى «${label}» · ${failure.message}`, { tone: 'info' });
+    else toast(`نُقلت ${arCount(moved, TASK_FORMS)} إلى «${label}»`);
+    onMoved?.();
+    close();
   }
 
   // دوال رسم (وليست مكوّنات متداخلة) حتى لا يُعاد إنشاء الشجرة كاملة في كل رسم
@@ -199,7 +229,9 @@ export default function MoveSheet({ task, onClose }) {
             <h2 id="move-title" className="dialog-title">
               نقل إلى…
             </h2>
-            <p className="sheet-sub">«{task.title}» مع كل مهامها الفرعية</p>
+            <p className="sheet-sub">
+              {items.length === 1 ? `«${first.title}»` : arCount(items.length, TASK_FORMS)} مع كل مهامها الفرعية
+            </p>
           </div>
           <button type="button" className="icon-btn" onClick={close} aria-label="إغلاق">
             <Icon name="x" size={20} />

@@ -15,6 +15,8 @@ import { buildTaskIndex, percentOf } from '../logic/treeModel';
 import { addDays, localDateStr, parseDateStr } from '../utils/date';
 import { useTodayStr } from '../ui/treeContext';
 import { arCount, TASK_FORMS, STEP_FORMS } from '../utils/text';
+import TaskSelectionBar from '../components/TaskSelectionBar';
+import { SelectionContext, useSelectionState } from '../ui/selection';
 
 const LAST_SYNC_KEY = 'todo_app_last_sync';
 // سجل "ضائعة أُنجزت لاحقاً" يعرض آخر أسبوع فقط (الباقي في الإحصائيات)
@@ -54,7 +56,7 @@ function Disclosure({ open, onToggle, label, count }) {
   );
 }
 
-export default function TodayPage() {
+export default function TodayPage({ active = true }) {
   const rawTasks = useLiveQuery(() => db.tasks.toArray(), []);
   const rawLists = useLiveQuery(() => db.lists.toArray(), []);
   const loaded = rawTasks !== undefined;
@@ -71,6 +73,7 @@ export default function TodayPage() {
   const [showAbandoned, setShowAbandoned] = useState(false);
   const [showCompletedMissed, setShowCompletedMissed] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const selection = useSelectionState({ pageActive: active, descendantsOf: (id) => index.descendantIds(id) });
 
   /**
    * أقسام الشاشة تُبنى حسب التاريخ المخطّط (due_date) وليس حسب "الضياع":
@@ -175,11 +178,22 @@ export default function TodayPage() {
   const hero = heroText(sections.today.length, sections.done.length, leafDone, leafTotal);
   const missedCount = sections.missed.length;
 
+  // "تحديد الكل" يشمل ما يظهر في الصفحة فقط (لا ما في الأقسام المطوية)
+  const scopeIds = [
+    ...sections.today,
+    ...sections.missed,
+    ...(showCompleted ? sections.done : []),
+    ...(showUpcoming ? sections.upcoming : []),
+    ...(showAbandoned ? sections.abandoned : []),
+    ...(showCompletedMissed ? sections.lateDone : []),
+  ].map((t) => t.id);
+  const hasAnyTask = Object.values(sections).some((list) => list.length > 0);
+
   function renderList(tasks) {
     return tasks.map((t) => <TaskTree key={t.id} task={t} originLabel={originOf(t)} />);
   }
 
-  return (
+  const page = (
     <TaskIndexProvider index={index}>
       <TreeOptionsProvider openRoots>
         <main className="page">
@@ -187,16 +201,29 @@ export default function TodayPage() {
             eyebrow={formatDay(today)}
             title="اليوم"
             actions={
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={handleSync}
-                disabled={syncing}
-                title="مزامنة الآن"
-                aria-label="مزامنة الآن"
-              >
-                <Icon name="refresh" size={20} className={syncing ? 'spin' : undefined} />
-              </button>
+              <>
+                {hasAnyTask && (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => selection.start()}
+                    title="تحديد عدة مهام"
+                    aria-label="تحديد عدة مهام"
+                  >
+                    <Icon name="check-square" size={20} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={handleSync}
+                  disabled={syncing}
+                  title="مزامنة الآن"
+                  aria-label="مزامنة الآن"
+                >
+                  <Icon name="refresh" size={20} className={syncing ? 'spin' : undefined} />
+                </button>
+              </>
             }
           />
 
@@ -320,7 +347,12 @@ export default function TodayPage() {
             </section>
           )}
         </main>
+        {selection.active && active && (
+          <TaskSelectionBar sel={selection} index={index} today={today} scopeIds={scopeIds} />
+        )}
       </TreeOptionsProvider>
     </TaskIndexProvider>
   );
+
+  return <SelectionContext.Provider value={selection}>{page}</SelectionContext.Provider>;
 }

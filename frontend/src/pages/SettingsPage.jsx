@@ -10,11 +10,11 @@ import {
 import { getDeviceId, setDeviceId } from '../db/deviceId';
 import { exportData, importData } from '../utils/exportImport';
 import { syncNow } from '../sync/syncEngine';
-import { resetAllTasks } from '../logic/taskLogic';
+import { resetAllData } from '../logic/listLogic';
 import PageHeader from '../components/PageHeader';
 import Icon from '../components/Icon';
 import { confirmDialog, toast } from '../ui/feedback';
-import { arCount, TASK_FORMS } from '../utils/text';
+import { arCount, TASK_FORMS, LIST_FORMS } from '../utils/text';
 import { useTheme, setThemePref } from '../ui/theme';
 
 const THEME_OPTIONS = [
@@ -168,10 +168,10 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleResetAllTasks() {
+  async function handleResetAll() {
     const first = await confirmDialog({
-      title: 'حذف كل المهام؟',
-      message: 'ستُحذف كل المهام والمشاريع من كل أجهزتك المتزامنة. القوائم تبقى كما هي.',
+      title: 'حذف كل المهام والقوائم؟',
+      message: 'ستُحذف كل المهام والمشاريع والقوائم من كل أجهزتك المتزامنة. تبقى القائمة الافتراضية «عام» فارغة.',
       confirmText: 'متابعة',
       tone: 'danger',
     });
@@ -185,13 +185,14 @@ export default function SettingsPage() {
     if (!second) return;
 
     try {
-      const count = await resetAllTasks();
+      const { tasks, lists } = await resetAllData();
+      const what = `${arCount(tasks, TASK_FORMS)} و${arCount(lists, LIST_FORMS)}`;
       try {
         await syncNow();
         markSynced();
-        toast(`حُذفت ${count} مهمة وتمت مزامنة التغيير.`);
+        toast(`حُذفت ${what} وتمت مزامنة التغيير.`);
       } catch {
-        toast(`حُذفت ${count} مهمة محلياً. اضغط «مزامنة الآن» عند الاتصال لتطبيقها على أجهزتك الأخرى.`, {
+        toast(`حُذفت ${what} محلياً. اضغط «مزامنة الآن» عند الاتصال لتطبيقها على أجهزتك الأخرى.`, {
           tone: 'info',
           duration: 6000,
         });
@@ -355,12 +356,12 @@ export default function SettingsPage() {
       <SettingsCard
         icon="trash"
         danger
-        title="حذف كل المهام"
-        subtitle="يحذف كل المهام والمشاريع من كل أجهزتك المتزامنة. القوائم تبقى كما هي."
+        title="حذف كل المهام والقوائم"
+        subtitle="يحذف كل المهام والمشاريع والقوائم من كل أجهزتك المتزامنة. تبقى القائمة الافتراضية «عام» فارغة."
       >
-        <button type="button" className="btn btn-danger" onClick={handleResetAllTasks}>
+        <button type="button" className="btn btn-danger" onClick={handleResetAll}>
           <Icon name="trash" size={17} />
-          حذف كل المهام
+          حذف كل المهام والقوائم
         </button>
       </SettingsCard>
 

@@ -10,6 +10,7 @@ import { syncNow } from './sync/syncEngine';
 import { ensureDefaultList } from './logic/listLogic';
 import { useToday } from './utils/date';
 import { TodayContext } from './ui/treeContext';
+import { useSwipeTabs } from './ui/useSwipeTabs';
 
 const TABS = [
   { key: 'today', label: 'اليوم', icon: 'sun', Page: TodayPage },
@@ -19,6 +20,9 @@ const TABS = [
   { key: 'settings', label: 'الإعدادات', icon: 'settings', Page: SettingsPage },
 ];
 
+// السحب الأفقي يتنقّل بين أول أربعة تبويبات فقط (الإعدادات بالضغط على تبويبها)
+const SWIPE_TABS = 4;
+
 export default function App() {
   const [screen, setScreen] = useState('today');
   // الصفحات التي زارها المستخدم تبقى محمّلة (مخفية فقط) فيكون التنقل فورياً
@@ -26,6 +30,10 @@ export default function App() {
   const [visited, setVisited] = useState(() => new Set(['today']));
   const scrollPositions = useRef({});
   const activeIndex = TABS.findIndex((t) => t.key === screen);
+  // من أي جهة تدخل الصفحة الجديدة (حسب موقع تبويبها)، ومسافة الدخول
+  const [enter, setEnter] = useState(null); // { key, x }
+  const pagesRef = useRef(null);
+  const slotRefs = useRef({});
   // تاريخ اليوم لكل الصفحات: يتغيّر عند منتصف الليل وعند العودة للتطبيق
   const today = useToday();
 
@@ -69,26 +77,58 @@ export default function App() {
     window.scrollTo(0, scrollPositions.current[screen] || 0);
   }, [screen]);
 
-  function go(key) {
+  function go(key, { swipe = false } = {}) {
     if (key === screen) {
       // الضغط على التبويب الحالي يعيد للأعلى (سلوك مألوف في تطبيقات الهاتف)
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    const delta = TABS.findIndex((t) => t.key === key) - activeIndex;
+    // التبويب التالي على اليسار في RTL: الصفحة تدخل من جهته
+    const rtl = document.documentElement.dir !== 'ltr';
+    const fromStart = (delta > 0) !== rtl; // تدخل من اليمين
+    const distance = swipe ? Math.round(window.innerWidth * 0.3) : 36;
+    setEnter({ key, x: fromStart ? distance : -distance });
     scrollPositions.current[screen] = window.scrollY;
     setVisited((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
     setScreen(key);
   }
 
+  useSwipeTabs(pagesRef, {
+    enabled: () => activeIndex >= 0 && activeIndex < SWIPE_TABS,
+    canGo: (delta) => {
+      const next = activeIndex + delta;
+      return next >= 0 && next < SWIPE_TABS;
+    },
+    go: (delta, how) => {
+      const next = TABS[activeIndex + delta];
+      if (next) go(next.key, how);
+    },
+    activeEl: () => slotRefs.current[screen] || null,
+  });
+
   return (
     <TodayContext.Provider value={today}>
       <div className="statusbar-scrim" aria-hidden="true" />
 
-      {TABS.filter((t) => visited.has(t.key)).map(({ key, Page }) => (
-        <div key={key} className="page-slot" hidden={screen !== key}>
-          <Page active={screen === key} />
-        </div>
-      ))}
+      <div className="pages" ref={pagesRef}>
+        {TABS.filter((t) => visited.has(t.key)).map(({ key, Page }) => {
+          const entering = enter && enter.key === key && screen === key;
+          return (
+            <div
+              key={key}
+              ref={(el) => {
+                slotRefs.current[key] = el;
+              }}
+              className={`page-slot${entering ? ' is-entering-side' : ''}`}
+              style={entering ? { '--enter-x': `${enter.x}px` } : undefined}
+              hidden={screen !== key}
+            >
+              <Page active={screen === key} />
+            </div>
+          );
+        })}
+      </div>
 
       <nav className="tabbar" aria-label="التنقل الرئيسي">
         <div className="tabbar-inner" style={{ '--i': activeIndex, '--n': TABS.length }}>

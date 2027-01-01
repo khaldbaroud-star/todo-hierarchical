@@ -218,3 +218,28 @@ export async function deleteList(listId) {
     }
   });
 }
+
+/**
+ * "حذف كل شيء": كل المهام وكل القوائم (Soft Delete لتنتشر للأجهزة الأخرى عند
+ * المزامنة). القائمة الافتراضية "عام" وحدها تبقى - فارغة وفي المستوى الأعلى -
+ * لأن التطبيق يحتاج قائمة واحدة على الأقل (ونفس القاعدة في الاستيراد).
+ * يرجع { tasks, lists }: عدد ما حُذف من كل نوع.
+ */
+export async function resetAllData() {
+  const now = nowISO();
+  let tasks = 0;
+  let lists = 0;
+  await db.transaction('rw', db.tasks, db.lists, async () => {
+    tasks = await db.tasks.filter((t) => !t.deleted).modify({ deleted: true, updated_at: now });
+    lists = await db.lists
+      .filter((l) => !l.deleted && l.id !== DEFAULT_LIST_ID)
+      .modify({ deleted: true, updated_at: now });
+    const def = await db.lists.get(DEFAULT_LIST_ID);
+    if (def && !def.deleted && def.parent_list_id) {
+      // كانت داخل قائمة حُذفت الآن: تعود للمستوى الأعلى
+      await db.lists.update(DEFAULT_LIST_ID, { parent_list_id: null, order: 0, updated_at: now });
+    }
+  });
+  await ensureDefaultList();
+  return { tasks, lists };
+}

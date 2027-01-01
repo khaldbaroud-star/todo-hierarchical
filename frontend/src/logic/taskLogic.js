@@ -705,12 +705,3 @@ export async function repairTree() {
     };
   });
 }
-
-/**
- * يحذف (Soft Delete) كل المهام حتى ينتشر الحذف للأجهزة الأخرى عند المزامنة.
- * القوائم لا تُمس. يرجع عدد المهام المحذوفة.
- */
-export async function resetAllTasks() {
-  const now = nowISO();
-  return db.tasks.filter((t) => !t.deleted).modify({ deleted: true, updated_at: now });
-}

@@ -1,11 +1,13 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { DEFAULT_LIST_ID } from '../db/db';
+import { db, DEFAULT_LIST_ID } from '../db/db';
 import { getChildLists, createList, deleteList, moveList, renameList } from '../logic/listLogic';
+import { buildListIndex } from '../logic/treeModel';
 import Icon from './Icon';
 import Menu, { MenuItem } from './Menu';
 import { confirmDialog, toast, haptic } from '../ui/feedback';
+import { arCount, LIST_FORMS } from '../utils/text';
 
 /**
  * نموذج صغير لإنشاء قائمة جديدة: مربع إدخال، وأسفله زرا "إضافة" و"إلغاء"
@@ -51,7 +53,7 @@ function NewListForm({ placeholder, onSubmit, onCancel }) {
  * القائمة الحالية مع سهم طي/فتح لعرض فروعها، وتتكرر لعرض كل الفروع المتعشّشة.
  * الضغط على اسم القائمة يحدّدها لعرض مهامها (لا علاقة له بالطي/الفتح).
  */
-function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragState }) {
+function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragState, select }) {
   const [collapsed, setCollapsed] = useState(true);
   const [addingChild, setAddingChild] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -61,6 +63,11 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
   const children = useLiveQuery(() => getChildLists(list.id), [list.id]) || [];
   const hasChildren = children.length > 0;
   const isSelected = currentListId === list.id;
+  // وضع التحديد: الصف كله يختار/يلغي ("عام" لا تُحذف فلا تُختار)
+  const picking = !!select;
+  const isDefault = list.id === DEFAULT_LIST_ID;
+  const isPicked = picking && select.picked.has(list.id);
+  const isCovered = picking && !isPicked && select.isCovered(list.id);
 
   const { dragId, dropHint, startDrag, registerNodeRef, justDraggedRef, registerNodeName } = dragState;
   const isDragging = dragId === list.id;
@@ -113,14 +120,20 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
 
   function handleClick() {
     if (justDraggedRef.current || renaming) return;
+    if (picking) {
+      if (!isDefault && !isCovered) select.toggle(list.id);
+      return;
+    }
     onNavigate(list.id);
   }
 
   const rowClass = [
     'list-row',
-    isSelected ? 'is-selected' : '',
+    isSelected && !picking ? 'is-selected' : '', // أثناء التحديد: الأخضر للمختارة فقط
     isDropNest ? 'is-drop-nest' : '',
     isDragging ? 'is-dragging' : '',
+    isPicked ? 'is-picked' : '',
+    isCovered ? 'is-covered' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -145,15 +158,29 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
           }
         }}
       >
-        <span
-          className="drag-handle"
-          onPointerDown={(e) => startDrag(e, list.id)}
-          onClick={(e) => e.stopPropagation()}
-          title="اسحب لنقل القائمة"
-          aria-label="اسحب لنقل القائمة"
-        >
-          <Icon name="grip" size={18} />
-        </span>
+        {picking ? (
+          <label className="check-hit list-check" onClick={(e) => e.stopPropagation()}>
+            <input
+              type="checkbox"
+              className="check sel-check"
+              checked={isPicked || isCovered}
+              disabled={isDefault || isCovered}
+              onChange={() => select.toggle(list.id)}
+              title={isDefault ? 'القائمة الافتراضية لا تُحذف' : isCovered ? 'مشمولة بتحديد القائمة الأعلى' : undefined}
+              aria-label={`تحديد: ${list.name}`}
+            />
+          </label>
+        ) : (
+          <span
+            className="drag-handle"
+            onPointerDown={(e) => startDrag(e, list.id)}
+            onClick={(e) => e.stopPropagation()}
+            title="اسحب لنقل القائمة"
+            aria-label="اسحب لنقل القائمة"
+          >
+            <Icon name="grip" size={18} />
+          </span>
+        )}
 
         <button
           type="button"
@@ -200,6 +227,7 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
           ref={menuBtnRef}
           type="button"
           className={`icon-btn ${menuOpen ? 'is-open' : ''}`}
+          hidden={picking}
           onClick={(e) => {
             e.stopPropagation();
             setMenuOpen((o) => !o);
@@ -213,7 +241,7 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
         </button>
       </div>
 
-      <Menu open={menuOpen} anchorRef={menuBtnRef} onClose={() => setMenuOpen(false)} label="خيارات القائمة">
+      <Menu open={menuOpen && !picking} anchorRef={menuBtnRef} onClose={() => setMenuOpen(false)} label="خيارات القائمة">
         <MenuItem
           icon="folder-plus"
           onSelect={() => {
@@ -262,6 +290,7 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
               currentListId={currentListId}
               onNavigate={onNavigate}
               dragState={dragState}
+              select={select}
             />
           ))}
         </div>
@@ -274,8 +303,11 @@ function ListNode({ list, parentListId, depth, currentListId, onNavigate, dragSt
  * متصفح القوائم كشجرة قابلة للطي/الفتح (بنفس فلسفة TaskTree.jsx)، مع دعم
  * السحب والإفلات (Hold & Drag) عبر كل مستويات الشجرة دفعة واحدة للنقل
  * وإعادة الترتيب. الضغط على اسم قائمة يحدّدها (currentListId) لعرض مهامها.
+ *
+ * selection (من ListDrawer): { picked, setPicked, exit } أثناء تحديد عدة قوائم
+ * لحذفها معاً، أو null.
  */
-export default function ListBrowser({ currentListId, onNavigate }) {
+export default function ListBrowser({ currentListId, onNavigate, selection = null }) {
   const [rootCreating, setRootCreating] = useState(false);
   const [dragId, setDragId] = useState(null);
   const [dragPos, setDragPos] = useState(null); // {x, y}
@@ -288,6 +320,86 @@ export default function ListBrowser({ currentListId, onNavigate }) {
   const justDraggedRef = useRef(false);
 
   const rootLists = useLiveQuery(() => getChildLists(null), []) || [];
+  const rawLists = useLiveQuery(() => db.lists.toArray(), []);
+  const listIndex = useMemo(() => buildListIndex(rawLists), [rawLists]);
+  const [deleting, setDeleting] = useState(false);
+
+  // ---------- تحديد عدة قوائم ----------
+  const picked = selection ? selection.picked : null;
+
+  /**
+   * مشمولة بحذف قائمة أعلى مختارة. "عام" وما بداخلها لا تُحذف مع أبيها
+   * (deleteList يحميها ويعيدها للمستوى الأعلى)، فلا تُعرض مشمولة.
+   */
+  function isCovered(id) {
+    if (!picked || id === DEFAULT_LIST_ID) return false;
+    const path = listIndex.listPath(id);
+    for (let i = path.length - 2; i >= 0; i--) {
+      if (picked.has(path[i].id)) return true;
+      if (path[i].id === DEFAULT_LIST_ID) return false;
+    }
+    return false;
+  }
+
+  function descendantsOf(id) {
+    const out = [];
+    const stack = [...listIndex.childLists(id)];
+    while (stack.length) {
+      const l = stack.pop();
+      if (l.id === DEFAULT_LIST_ID) continue; // "عام" وما بداخلها لا تُحذف مع أبيها
+      out.push(l.id);
+      stack.push(...listIndex.childLists(l.id));
+    }
+    return out;
+  }
+
+  function togglePick(id) {
+    selection.setPicked((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else {
+        next.add(id);
+        for (const d of descendantsOf(id)) next.delete(d); // تُحذف معها على أي حال
+      }
+      return next;
+    });
+  }
+
+  // "تحديد الكل" = كل ما يمكن حذفه: القوائم العليا (عدا "عام") وما بداخل "عام"
+  const pickAllIds = [
+    ...listIndex.childLists(null).filter((l) => l.id !== DEFAULT_LIST_ID),
+    ...listIndex.childLists(DEFAULT_LIST_ID),
+  ].map((l) => l.id);
+  const chosen = picked ? [...picked].filter((id) => listIndex.byId.has(id) && !isCovered(id)) : [];
+  const allPicked = pickAllIds.length > 0 && pickAllIds.every((id) => picked && (picked.has(id) || isCovered(id)));
+
+  async function deletePicked() {
+    if (!chosen.length || deleting) return;
+    const names = chosen.map((id) => listIndex.byId.get(id)?.name);
+    const ok = await confirmDialog({
+      title: chosen.length === 1 ? `حذف «${names[0]}»؟` : `حذف القوائم المحددة (${chosen.length})؟`,
+      message: 'سيُحذف كل ما بداخلها من قوائم فرعية ومهام.',
+      confirmText: 'حذف',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setDeleting(true);
+    let n = 0;
+    try {
+      for (const id of chosen) {
+        await deleteList(id);
+        n++;
+      }
+    } catch (err) {
+      toast(err.message, { tone: 'error' });
+    } finally {
+      setDeleting(false);
+    }
+    if (n) toast(`حُذفت ${arCount(n, LIST_FORMS)}`);
+    selection.exit();
+  }
+
+  const select = selection ? { picked, isCovered, toggle: togglePick } : null;
 
   function registerNodeRef(id, el, parentListId) {
     if (el) {
@@ -436,6 +548,7 @@ export default function ListBrowser({ currentListId, onNavigate }) {
           currentListId={currentListId}
           onNavigate={onNavigate}
           dragState={dragState}
+          select={select}
         />
       ))}
 
@@ -445,7 +558,28 @@ export default function ListBrowser({ currentListId, onNavigate }) {
         </div>
       )}
 
-      {rootCreating ? (
+      {selection ? (
+        <div className="list-select-bar">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => selection.setPicked(new Set(allPicked ? [] : pickAllIds))}
+            disabled={pickAllIds.length === 0}
+          >
+            <Icon name={allPicked ? 'x' : 'check-square'} size={16} />
+            {allPicked ? 'إلغاء تحديد الكل' : 'تحديد الكل'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-danger"
+            onClick={deletePicked}
+            disabled={chosen.length === 0 || deleting}
+          >
+            <Icon name="trash" size={16} />
+            {chosen.length ? `حذف (${chosen.length})` : 'حذف'}
+          </button>
+        </div>
+      ) : rootCreating ? (
         <NewListForm
           placeholder="اسم القائمة الجديدة…"
           onSubmit={handleAddRootList}

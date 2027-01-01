@@ -12,6 +12,9 @@ import { TaskIndexProvider } from '../components/TreeProviders';
 import { createTask } from '../logic/taskLogic';
 import { buildTaskIndex, buildListIndex, rootsOfList, listStats, percentOf } from '../logic/treeModel';
 import { todayStr } from '../utils/date';
+import { useTodayStr } from '../ui/treeContext';
+import TaskSelectionBar from '../components/TaskSelectionBar';
+import { SelectionContext, useSelectionState } from '../ui/selection';
 
 // نتذكّر آخر قائمة فُتحت حتى لا يضطر المستخدم لاختيارها في كل مرة
 const CURRENT_LIST_KEY = 'todo_app_current_list';
@@ -24,7 +27,7 @@ function readStoredListId() {
   }
 }
 
-export default function ProjectsPage() {
+export default function ProjectsPage({ active = true }) {
   const [preferredListId, setPreferredListId] = useState(readStoredListId);
   const [showCompleted, setShowCompleted] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -33,6 +36,9 @@ export default function ProjectsPage() {
   const rawTasks = useLiveQuery(() => db.tasks.toArray(), []);
   const listIndex = useMemo(() => buildListIndex(rawLists), [rawLists]);
   const index = useMemo(() => buildTaskIndex(rawTasks), [rawTasks]);
+  const today = useTodayStr();
+  const selection = useSelectionState({ pageActive: active, descendantsOf: (id) => index.descendantIds(id) });
+  const exitSelection = selection.exit;
 
   // القائمة الفعلية المعروضة: المفضّلة إن كانت موجودة وغير محذوفة، وإلا أول
   // قائمة جذرية متاحة (مثلاً بعد حذف القائمة التي كانت مفتوحة).
@@ -63,12 +69,13 @@ export default function ProjectsPage() {
   const handleNavigate = useCallback((listId) => {
     setPreferredListId(listId);
     setShowCompleted(false);
+    exitSelection(); // التحديد يخص مهام القائمة التي كانت معروضة
     try {
       localStorage.setItem(CURRENT_LIST_KEY, listId);
     } catch {
       // لا شيء
     }
-  }, []);
+  }, [exitSelection]);
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
@@ -83,10 +90,29 @@ export default function ProjectsPage() {
     });
   }
 
-  return (
+  // "تحديد الكل" = مهام القائمة الظاهرة (والمنجزة إن كان قسمها مفتوحاً)
+  const scopeIds = [...rootTasks, ...(showCompleted ? completedRootTasks : [])].map((t) => t.id);
+
+  const page = (
     <TaskIndexProvider index={index}>
       <main className="page">
-        <PageHeader eyebrow="المهام الهرمي" title="المشاريع" />
+        <PageHeader
+          eyebrow="المهام الهرمي"
+          title="المشاريع"
+          actions={
+            rootTasksAll.length > 0 && (
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => selection.start()}
+                title="تحديد عدة مهام"
+                aria-label="تحديد عدة مهام"
+              >
+                <Icon name="check-square" size={20} />
+              </button>
+            )
+          }
+        />
 
         <button type="button" className="list-picker" onClick={() => setDrawerOpen(true)} aria-haspopup="dialog">
           <span className="list-picker-icon">
@@ -198,6 +224,11 @@ export default function ProjectsPage() {
           )
         )}
       </main>
+      {selection.active && active && (
+        <TaskSelectionBar sel={selection} index={index} today={today} scopeIds={scopeIds} />
+      )}
     </TaskIndexProvider>
   );
+
+  return <SelectionContext.Provider value={selection}>{page}</SelectionContext.Provider>;
 }

@@ -7,6 +7,7 @@ import Collapsible from './Collapsible';
 import MoveSheet from './MoveSheet';
 import { confirmDialog, toast, haptic } from '../ui/feedback';
 import { useTaskIndex, useTreeOptions, useTodayStr } from '../ui/treeContext';
+import { useSelection } from '../ui/selection';
 import { addDays, formatRelativeDay, formatShortDate } from '../utils/date';
 import {
   completeTask,
@@ -26,6 +27,8 @@ import {
 // مدة حركة "الإنجاز" قبل أن تنتقل المهمة لقسم المنجزات - تعطي إحساساً
 // بالإنجاز بدل اختفاء المهمة فجأة من تحت إصبع المستخدم.
 const COMPLETE_DELAY_MS = 380;
+// الضغط المطوّل على مهمة (باللمس) يبدأ وضع التحديد بها
+const LONG_PRESS_MS = 450;
 
 function Badge({ tone, children }) {
   return <span className={`badge badge-${tone}`}>{children}</span>;
@@ -62,6 +65,12 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
   const menuBtnRef = useRef(null);
   const completeTimer = useRef(null);
   const lastSignal = useRef(expandSignal);
+  const press = useRef(null); // ضغط مطوّل جارٍ: { x, y, timer }
+  const swallowClick = useRef(false); // النقرة التي تلي الضغط المطوّل لا تُنفَّذ
+
+  // وضع التحديد (من الصفحة): الصف كله يحدّد/يلغي، وتختفي أزرار المهمة
+  const selection = useSelection();
+  const selecting = !!(selection && selection.active);
 
   const children = index.children(task.id);
   const activeChildren = children.filter(
@@ -97,13 +106,75 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
   const canPlanTomorrow =
     isPending && !ancestorLinked && !(task.is_in_daily_list && task.due_date === tomorrow);
   const plannedAhead = !!task.is_in_daily_list && isPending && !ancestorLinked && task.due_date > today;
+  const isPicked = selecting && selection.ids.has(task.id);
+  // داخل مهمة محددة: مشمولة بتحديدها (الإجراء على المشروع يشمل ما بداخله)
+  const isCovered = selecting && !isPicked && ancestors.some((a) => selection.ids.has(a.id));
 
   // عندما تتغير الحالة فعلياً في القاعدة تنتهي حالة "قيد الإنجاز" المؤقتة.
   useEffect(() => {
     setChecking(false);
   }, [task.status]);
 
-  useEffect(() => () => clearTimeout(completeTimer.current), []);
+  useEffect(
+    () => () => {
+      clearTimeout(completeTimer.current);
+      if (press.current) clearTimeout(press.current.timer);
+    },
+    []
+  );
+
+  // بدء التحديد يغلق ما كان مفتوحاً في الصف (القائمة، حقل الإضافة، إعادة التسمية)
+  useEffect(() => {
+    if (!selecting) return;
+    setMenuOpen(false);
+    setAddingChild(false);
+    setMoving(false);
+  }, [selecting]);
+
+  function cancelPress() {
+    if (press.current) {
+      clearTimeout(press.current.timer);
+      press.current = null;
+    }
+  }
+
+  // أحداث ورقة "نقل إلى" تصل للصف عبر شجرة React (Portal داخل الصف): لا تخصّه
+  const fromRow = (e) => e.currentTarget.contains(e.target);
+
+  function onPointerDown(e) {
+    swallowClick.current = false;
+    if (!selection || selecting || editing || e.pointerType === 'mouse' || !e.isPrimary || !fromRow(e)) return;
+    if (e.target.closest('input:not([type="checkbox"]), textarea')) return;
+    cancelPress();
+    press.current = {
+      x: e.clientX,
+      y: e.clientY,
+      timer: setTimeout(() => {
+        press.current = null;
+        // النقرة التي قد تلي رفع الإصبع لا تُحتسب (تُلغى بعد الرفع بقليل)
+        swallowClick.current = true;
+        haptic(15);
+        selection.start(task.id);
+      }, LONG_PRESS_MS),
+    };
+  }
+
+  function onPointerMove(e) {
+    if (press.current && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 10) cancelPress();
+  }
+
+  function onPointerEnd() {
+    cancelPress();
+    if (swallowClick.current) {
+      setTimeout(() => {
+        swallowClick.current = false;
+      }, 350);
+    }
+  }
+
+  function toggleSelected() {
+    if (!isCovered) selection.toggle(task.id);
+  }
 
   // "فتح الكل / طي الكل" من صفحة الشجرة
   useEffect(() => {
@@ -242,6 +313,9 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
     isDone ? 'is-done' : '',
     checking ? 'is-checking' : '',
     isAbandoned ? 'is-abandoned' : '',
+    selecting ? 'is-selecting' : '',
+    isPicked ? 'is-picked' : '',
+    isCovered ? 'is-covered' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -255,7 +329,25 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
   const leaf = index.leafCounts(task.id);
 
   const row = (
-    <div className={rowClass}>
+    <div
+      className={rowClass}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerEnd}
+      onPointerCancel={onPointerEnd}
+      onPointerLeave={cancelPress}
+      onClickCapture={(e) => {
+        if (swallowClick.current && fromRow(e)) {
+          swallowClick.current = false;
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      }}
+      onContextMenu={(e) => {
+        // قائمة المتصفح (نسخ/تحديد النص) تظهر مع الضغط المطوّل على الهاتف
+        if ((press.current || swallowClick.current) && fromRow(e)) e.preventDefault();
+      }}
+    >
       {(isComposite || hasChildren) && (
         <button
           type="button"
@@ -271,7 +363,19 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
         </button>
       )}
 
-      {hasChildren ? (
+      {selecting ? (
+        <label className="check-hit">
+          <input
+            type="checkbox"
+            className="check sel-check"
+            checked={isPicked || isCovered}
+            disabled={isCovered}
+            onChange={toggleSelected}
+            title={isCovered ? 'مشمولة بتحديد المهمة الأعلى' : undefined}
+            aria-label={`تحديد: ${task.title}`}
+          />
+        </label>
+      ) : hasChildren ? (
         <span className="task-ring">
           <ProgressRing percent={progress} size={isProjectHeading ? 32 : 28} />
         </span>
@@ -290,17 +394,20 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
       )}
 
       <div
-        className={`task-main ${hasChildren && !editing ? 'is-clickable' : ''}`}
+        className={`task-main ${(hasChildren || selecting) && !editing ? 'is-clickable' : ''}`}
         onClick={
-          hasChildren && !editing
-            ? (e) => {
-                // النقرة الثانية من نقرة مزدوجة (إعادة التسمية) لا تطوي/تفتح مرة أخرى
-                if (e.detail > 1) return;
-                setCollapsed((c) => !c);
-              }
-            : undefined
+          selecting
+            ? toggleSelected
+            : hasChildren && !editing
+              ? (e) => {
+                  // النقرة الثانية من نقرة مزدوجة (إعادة التسمية) لا تطوي/تفتح مرة أخرى
+                  if (e.detail > 1) return;
+                  setCollapsed((c) => !c);
+                }
+              : undefined
         }
         onDoubleClick={(e) => {
+          if (selecting) return;
           e.preventDefault();
           // نُلغي أثر النقرة الأولى حتى تبقى الفروع كما كانت
           if (hasChildren && !editing) setCollapsed((c) => !c);
@@ -359,7 +466,7 @@ export default function TaskTree({ task, depth = 0, originLabel, plain = false }
         )}
       </div>
 
-      <div className="task-actions">
+      <div className="task-actions" hidden={selecting}>
         {/* يظهر دائماً أثناء الإضافة (بأي عمق) ليكون زر إغلاقها على الهاتف */}
         {((isComposite && depth === 0 && canAddChildren) || addingChild) && (
           <button
